@@ -6,6 +6,18 @@
 #include <SDL.h>
 #include <SDL_opengl.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <dwmapi.h>
+extern "C" {
+__declspec(dllexport) unsigned long NvOptimusEnablement = 0x00000001;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+#endif
+
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
 #include "imgui_impl_sdl2.h"
@@ -14,9 +26,11 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -67,13 +81,21 @@ std::string find_default_rom() {
     return "LEGO Battles (USA) (En,Fr,Es).nds";
 }
 
-bool contains_ci(const std::string& haystack, const char* needle) {
-    if (!needle || needle[0] == '\0') return true;
-    std::string h = haystack;
-    std::string n = needle;
-    for (char& c : h) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    for (char& c : n) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return h.find(n) != std::string::npos;
+// Zero-allocation case-insensitive substring match
+bool contains_ci(std::string_view haystack, std::string_view needle) {
+    if (needle.empty()) return true;
+    if (needle.size() > haystack.size()) return false;
+    const size_t limit = haystack.size() - needle.size();
+    for (size_t i = 0; i <= limit; ++i) {
+        size_t j = 0;
+        while (j < needle.size() &&
+               std::tolower(static_cast<unsigned char>(haystack[i + j])) ==
+                   std::tolower(static_cast<unsigned char>(needle[j]))) {
+            ++j;
+        }
+        if (j == needle.size()) return true;
+    }
+    return false;
 }
 
 ImU32 terrain_debug_color(uint8_t val) {
@@ -208,6 +230,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0) {
         std::cerr << "SDL_Init error: " << SDL_GetError() << "\n";
         return 1;
@@ -240,7 +263,21 @@ int main(int argc, char** argv) {
 
     SDL_GLContext gl_ctx = SDL_GL_CreateContext(window);
     SDL_GL_MakeCurrent(window, gl_ctx);
-    SDL_GL_SetSwapInterval(1); // VSync
+
+    // Sync modes: 0 = DWM Flush (best for Windows windowed OpenGL), 1 = Driver VSync, 2 = Uncapped
+    int sync_mode = 0;
+    auto apply_sync_mode = [&](int mode) {
+        sync_mode = mode;
+        if (mode == 1) {
+            SDL_GL_SetSwapInterval(1);
+        } else {
+            SDL_GL_SetSwapInterval(0);
+        }
+    };
+    apply_sync_mode(0);
+
+    const char* gl_renderer_c = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+    const std::string gl_renderer = gl_renderer_c ? gl_renderer_c : "Unknown GPU";
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -250,7 +287,14 @@ int main(int argc, char** argv) {
 
     lb::LoadedMap current_map;
     GlTexture map_tex;
+    GlTexture terrain_tex;
+    GlTexture continent_tex;
     GlTexture atlas_tex;
+    struct ResolvedUnit {
+        const lb::EntityBlueprint* bp = nullptr;
+        const char* label = "";
+    };
+    std::vector<ResolvedUnit> resolved_units;
     int selected_map_idx = 0;
     std::string status_msg;
 
@@ -291,12 +335,43 @@ int main(int argc, char** argv) {
         auto rgba = lb::render_map_rgba(current_map, w, h);
         map_tex.upload_rgba(w, h, rgba);
 
+        // Pre-bake Layer 0 (Terrain) and Layer 2 (Continent) debug overlays as tiny 1-quad textures
+        const size_t cells = static_cast<size_t>(current_map.width) * current_map.height;
+        std::vector<uint8_t> terr_rgba(cells * 4, 0);
+        std::vector<uint8_t> cont_rgba(cells * 4, 0);
+        for (size_t i = 0; i < cells; ++i) {
+            const ImU32 tc = terrain_debug_color(current_map.terrain_layer[i]);
+            terr_rgba[i * 4 + 0] = static_cast<uint8_t>((tc >> IM_COL32_R_SHIFT) & 0xFF);
+            terr_rgba[i * 4 + 1] = static_cast<uint8_t>((tc >> IM_COL32_G_SHIFT) & 0xFF);
+            terr_rgba[i * 4 + 2] = static_cast<uint8_t>((tc >> IM_COL32_B_SHIFT) & 0xFF);
+            terr_rgba[i * 4 + 3] = static_cast<uint8_t>((tc >> IM_COL32_A_SHIFT) & 0xFF);
+
+            const ImU32 cc = continent_debug_color(current_map.continent_layer[i]);
+            cont_rgba[i * 4 + 0] = static_cast<uint8_t>((cc >> IM_COL32_R_SHIFT) & 0xFF);
+            cont_rgba[i * 4 + 1] = static_cast<uint8_t>((cc >> IM_COL32_G_SHIFT) & 0xFF);
+            cont_rgba[i * 4 + 2] = static_cast<uint8_t>((cc >> IM_COL32_B_SHIFT) & 0xFF);
+            cont_rgba[i * 4 + 3] = static_cast<uint8_t>((cc >> IM_COL32_A_SHIFT) & 0xFF);
+        }
+        terrain_tex.upload_rgba(current_map.width, current_map.height, terr_rgba);
+        continent_tex.upload_rgba(current_map.width, current_map.height, cont_rgba);
+
+        // Pre-resolve blueprint pointers & labels for placed units once (avoids per-frame scans)
+        resolved_units.resize(current_map.placed_units.size());
+        for (size_t i = 0; i < current_map.placed_units.size(); ++i) {
+            const auto& u = current_map.placed_units[i];
+            const lb::EntityBlueprint* bp = game_data.find_by_theme_and_role(current_map.tileset_name, u.role_cat, u.unit_index);
+            resolved_units[i].bp = bp;
+            resolved_units[i].label = (bp && !bp->display_name.empty())
+                                          ? bp->display_name.c_str()
+                                          : lb::GameData::role_category_name(u.role_cat);
+        }
+
         int aw = 0, ah = 0;
         auto atlas_rgba = lb::render_tileset_atlas_rgba(current_map.tileset_gfx, current_map.tileset_pal, aw, ah);
         atlas_tex.upload_rgba(aw, ah, atlas_rgba);
 
         status_msg = "Loaded " + current_map.nitro_path;
-        int win_w = 1440, win_h = 900;
+        int win_w = 1280, win_h = 760;
         SDL_GetWindowSize(window, &win_w, &win_h);
         fit_camera(win_w, win_h);
     };
@@ -315,19 +390,22 @@ int main(int argc, char** argv) {
     bool show_blueprints = false;
     char filter_buf[128]{};
     char bp_filter_buf[128]{};
+    std::string cached_bp_filter = "\x01"; // Force initial filter population
+    std::vector<size_t> filtered_entities;
+    std::vector<size_t> filtered_factions;
 
     bool dragging = false;
-    int last_mouse_x = 0;
-    int last_mouse_y = 0;
 
     bool running = true;
     uint64_t prev_ticks = SDL_GetPerformanceCounter();
     const double perf_freq = static_cast<double>(SDL_GetPerformanceFrequency());
+    float last_cpu_ms = 0.0f;
+    float last_swap_ms = 0.0f;
 
     while (running) {
-        const uint64_t now_ticks = SDL_GetPerformanceCounter();
-        const float dt = static_cast<float>((now_ticks - prev_ticks) / perf_freq);
-        prev_ticks = now_ticks;
+        const uint64_t frame_start = SDL_GetPerformanceCounter();
+        const float dt = std::min(0.05f, static_cast<float>((frame_start - prev_ticks) / perf_freq));
+        prev_ticks = frame_start;
 
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
@@ -346,38 +424,41 @@ int main(int argc, char** argv) {
                     }
                 }
             }
+        }
 
-            const bool want_mouse = ImGui::GetIO().WantCaptureMouse;
-            if (!want_mouse) {
-                if (ev.type == SDL_MOUSEBUTTONDOWN &&
-                    (ev.button.button == SDL_BUTTON_LEFT || ev.button.button == SDL_BUTTON_RIGHT || ev.button.button == SDL_BUTTON_MIDDLE)) {
-                    dragging = true;
-                    last_mouse_x = ev.button.x;
-                    last_mouse_y = ev.button.y;
-                } else if (ev.type == SDL_MOUSEBUTTONUP) {
-                    dragging = false;
-                } else if (ev.type == SDL_MOUSEMOTION && dragging) {
-                    cam_x += static_cast<float>(ev.motion.x - last_mouse_x);
-                    cam_y += static_cast<float>(ev.motion.y - last_mouse_y);
-                    last_mouse_x = ev.motion.x;
-                    last_mouse_y = ev.motion.y;
-                } else if (ev.type == SDL_MOUSEWHEEL) {
-                    int mx = 0, my = 0;
-                    SDL_GetMouseState(&mx, &my);
-                    const float old_zoom = zoom;
-                    const float factor = (ev.wheel.y > 0) ? 1.15f : (1.0f / 1.15f);
-                    zoom = std::clamp(zoom * factor, 0.25f, 8.0f);
-                    const float ratio = zoom / old_zoom;
-                    cam_x = static_cast<float>(mx) - (static_cast<float>(mx) - cam_x) * ratio;
-                    cam_y = static_cast<float>(my) - (static_cast<float>(my) - cam_y) * ratio;
-                }
-            } else if (ev.type == SDL_MOUSEBUTTONUP) {
-                dragging = false;
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui_ImplSDL2_NewFrame();
+        ImGui::NewFrame();
+
+        // Frame-synced camera pan & zoom (never fights ImGui window dragging!)
+        ImGuiIO& io = ImGui::GetIO();
+        if (!io.WantCaptureMouse) {
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+                ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+                ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) {
+                dragging = true;
             }
+            if (io.MouseWheel != 0.0f) {
+                const float old_zoom = zoom;
+                const float factor = std::pow(1.15f, io.MouseWheel);
+                zoom = std::clamp(zoom * factor, 0.25f, 8.0f);
+                const float ratio = zoom / old_zoom;
+                cam_x = io.MousePos.x - (io.MousePos.x - cam_x) * ratio;
+                cam_y = io.MousePos.y - (io.MousePos.y - cam_y) * ratio;
+            }
+        }
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+            !ImGui::IsMouseDown(ImGuiMouseButton_Right) &&
+            !ImGui::IsMouseDown(ImGuiMouseButton_Middle)) {
+            dragging = false;
+        }
+        if (dragging) {
+            cam_x += io.MouseDelta.x;
+            cam_y += io.MouseDelta.y;
         }
 
         // Keyboard WASD / Arrow panning
-        if (!ImGui::GetIO().WantCaptureKeyboard) {
+        if (!io.WantCaptureKeyboard) {
             const Uint8* keys = SDL_GetKeyboardState(nullptr);
             const float pan_speed = 650.0f * dt;
             if (keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT])  cam_x += pan_speed;
@@ -385,10 +466,6 @@ int main(int argc, char** argv) {
             if (keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP])    cam_y += pan_speed;
             if (keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN])  cam_y -= pan_speed;
         }
-
-        ImGui_ImplOpenGL3_NewFrame();
-        ImGui_ImplSDL2_NewFrame();
-        ImGui::NewFrame();
 
         int win_w = 0, win_h = 0;
         SDL_GetWindowSize(window, &win_w, &win_h);
@@ -404,48 +481,39 @@ int main(int argc, char** argv) {
         const float cell_w = lb::kTilePixelWidth * zoom;
         const float cell_h = lb::kTilePixelHeight * zoom;
 
-        // Optional Layer 0 / Layer 2 debug overlays
-        if (show_terrain_overlay || show_continent_overlay) {
-            for (int my = 0; my < current_map.height; ++my) {
-                const float y0 = cam_y + my * cell_h;
-                const float y1 = y0 + cell_h;
-                if (y1 < 0 || y0 > win_h) continue;
-                for (int mx = 0; mx < current_map.width; ++mx) {
-                    const float x0 = cam_x + mx * cell_w;
-                    const float x1 = x0 + cell_w;
-                    if (x1 < 0 || x0 > win_w) continue;
-                    const size_t idx = static_cast<size_t>(my) * current_map.width + mx;
-                    if (show_terrain_overlay) {
-                        bg->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), terrain_debug_color(current_map.terrain_layer[idx]));
-                    }
-                    if (show_continent_overlay) {
-                        ImU32 col = continent_debug_color(current_map.continent_layer[idx]);
-                        if (col != 0) bg->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), col);
-                    }
-                }
-            }
+        // Pre-baked 1-quad Layer 0 / Layer 2 debug overlays (zero per-tile CPU cost!)
+        if (show_terrain_overlay && terrain_tex.id != 0) {
+            bg->AddImage(static_cast<ImTextureID>(terrain_tex.id), p0, p1);
+        }
+        if (show_continent_overlay && continent_tex.id != 0) {
+            bg->AddImage(static_cast<ImTextureID>(continent_tex.id), p0, p1);
         }
 
-        // Optional tile grid (24x16 cells)
+        // Optional tile grid (24x16 cells, culled to visible screen area)
         if (show_grid && zoom >= 0.5f) {
             const ImU32 grid_col = IM_COL32(255, 255, 255, 55);
+            const float vis_y0 = std::max(0.0f, p0.y);
+            const float vis_y1 = std::min(static_cast<float>(win_h), p1.y);
+            const float vis_x0 = std::max(300.0f, p0.x);
+            const float vis_x1 = std::min(static_cast<float>(win_w), p1.x);
             for (int mx = 0; mx <= current_map.width; ++mx) {
                 const float x = cam_x + mx * cell_w;
-                bg->AddLine(ImVec2(x, p0.y), ImVec2(x, p1.y), grid_col);
+                if (x >= 300.0f && x <= win_w) bg->AddLine(ImVec2(x, vis_y0), ImVec2(x, vis_y1), grid_col);
             }
             for (int my = 0; my <= current_map.height; ++my) {
                 const float y = cam_y + my * cell_h;
-                bg->AddLine(ImVec2(p0.x, y), ImVec2(p1.x, y), grid_col);
+                if (y >= 0.0f && y <= win_h) bg->AddLine(ImVec2(vis_x0, y), ImVec2(vis_x1, y), grid_col);
             }
         }
 
-        // Optional !TRIG Trigger Zones
+        // Optional !TRIG Trigger Zones (viewport-culled)
         if (show_triggers) {
             for (const auto& tz : current_map.triggers) {
                 const float x0 = cam_x + std::min(tz.x0, tz.x1) * cell_w;
                 const float y0 = cam_y + std::min(tz.y0, tz.y1) * cell_h;
                 const float x1 = cam_x + (std::max(tz.x0, tz.x1) + 1) * cell_w;
                 const float y1 = cam_y + (std::max(tz.y0, tz.y1) + 1) * cell_h;
+                if (x1 < 300.0f || x0 > win_w || y1 < 0.0f || y0 > win_h) continue;
                 bg->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(60, 235, 190, 45));
                 bg->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(60, 245, 200, 210), 0.0f, 0, 2.0f);
                 char lbl[24];
@@ -454,12 +522,13 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Optional EVNT Pre-placed Collectibles / Items
+        // Optional EVNT Pre-placed Collectibles / Items (viewport-culled)
         if (show_items) {
+            const float r = std::max(4.5f, 4.5f * zoom);
             for (const auto& it : current_map.placed_items) {
                 const float cx = cam_x + (it.x + 0.5f) * cell_w;
                 const float cy = cam_y + (it.y + 0.5f) * cell_h;
-                const float r = std::max(4.5f, 4.5f * zoom);
+                if (cx + r < 300.0f || cx - r > win_w || cy + r < 0.0f || cy - r > win_h) continue;
                 const ImVec2 pts[4] = {
                     ImVec2(cx, cy - r), ImVec2(cx + r, cy),
                     ImVec2(cx, cy + r), ImVec2(cx - r, cy)
@@ -469,11 +538,13 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Optional EVNT Pre-placed Units & Buildings
+        // Optional EVNT Pre-placed Units & Buildings (viewport-culled, pre-resolved labels)
         if (show_units) {
-            for (const auto& u : current_map.placed_units) {
+            for (size_t i = 0; i < current_map.placed_units.size(); ++i) {
+                const auto& u = current_map.placed_units[i];
                 const float cx = cam_x + (u.x + 0.5f) * cell_w;
                 const float cy = cam_y + (u.y + 0.5f) * cell_h;
+                if (cx + 120.0f < 300.0f || cx - 20.0f > win_w || cy + 20.0f < 0.0f || cy - 20.0f > win_h) continue;
                 const ImU32 col = player_slot_color(u.player_slot);
                 const bool is_building = (u.role_cat >= 7);
                 if (is_building) {
@@ -487,20 +558,20 @@ int main(int argc, char** argv) {
                     bg->AddCircle(ImVec2(cx, cy), r, IM_COL32(10, 10, 10, 255), 0, 2.0f);
                 }
                 if (zoom >= 0.85f) {
-                    const lb::EntityBlueprint* bp = game_data.find_by_theme_and_role(current_map.tileset_name, u.role_cat, u.unit_index);
-                    const char* label = (bp && !bp->display_name.empty()) ? bp->display_name.c_str() : lb::GameData::role_category_name(u.role_cat);
-                    bg->AddText(ImVec2(cx + 8.0f, cy - 7.0f), IM_COL32(255, 255, 255, 255), label);
+                    bg->AddText(ImVec2(cx + 8.0f, cy - 7.0f), IM_COL32(255, 255, 255, 255), resolved_units[i].label);
                 }
             }
         }
 
-        // Optional !MARK and !MINE overlays
+        // Optional !MARK and !MINE overlays (viewport-culled)
         if (show_markers) {
+            const float mr = std::max(4.0f, 4.0f * zoom);
             for (const auto& pt : current_map.markers) {
                 const float cx = cam_x + (pt.x + 0.5f) * cell_w;
                 const float cy = cam_y + (pt.y + 0.5f) * cell_h;
-                bg->AddCircleFilled(ImVec2(cx, cy), std::max(4.0f, 4.0f * zoom), IM_COL32(255, 220, 40, 220));
-                bg->AddCircle(ImVec2(cx, cy), std::max(4.0f, 4.0f * zoom), IM_COL32(20, 20, 20, 255), 0, 1.5f);
+                if (cx + 40.0f < 300.0f || cx - mr > win_w || cy + mr < 0.0f || cy - mr > win_h) continue;
+                bg->AddCircleFilled(ImVec2(cx, cy), mr, IM_COL32(255, 220, 40, 220));
+                bg->AddCircle(ImVec2(cx, cy), mr, IM_COL32(20, 20, 20, 255), 0, 1.5f);
                 if (zoom >= 0.8f) {
                     char lbl[16];
                     std::snprintf(lbl, sizeof(lbl), "M%u", pt.group_id);
@@ -509,10 +580,11 @@ int main(int argc, char** argv) {
             }
         }
         if (show_mines) {
+            const float r = std::max(5.0f, 5.5f * zoom);
             for (const auto& pt : current_map.mines) {
                 const float cx = cam_x + (pt.x + 0.5f) * cell_w;
                 const float cy = cam_y + (pt.y + 0.5f) * cell_h;
-                const float r = std::max(5.0f, 5.5f * zoom);
+                if (cx + 50.0f < 300.0f || cx - r > win_w || cy + r < 0.0f || cy - r > win_h) continue;
                 bg->AddRectFilled(ImVec2(cx - r, cy - r), ImVec2(cx + r, cy + r), IM_COL32(50, 230, 255, 220));
                 bg->AddRect(ImVec2(cx - r, cy - r), ImVec2(cx + r, cy + r), IM_COL32(0, 0, 0, 255), 0.0f, 0, 1.5f);
                 if (zoom >= 0.8f) {
@@ -545,7 +617,13 @@ int main(int argc, char** argv) {
                      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse);
 
         ImGui::Text("ROM: %s (%s)", rom.title().c_str(), rom.game_code().c_str());
-        ImGui::TextDisabled("NitroFS: %zu files | %zu maps", rom.files().size(), map_paths.size());
+        ImGui::TextDisabled("%.0f FPS | CPU %.2fms | Swap %.2fms", io.Framerate, last_cpu_ms, last_swap_ms);
+        ImGui::TextDisabled("GPU: %s", gl_renderer.c_str());
+        const char* sync_items[] = {"DWM Sync (Smooth)", "Driver VSync", "Uncapped"};
+        ImGui::SetNextItemWidth(160.0f);
+        if (ImGui::Combo("Sync", &sync_mode, sync_items, 3)) {
+            apply_sync_mode(sync_mode);
+        }
         ImGui::Separator();
 
         // Map metadata
@@ -594,11 +672,12 @@ int main(int argc, char** argv) {
                         current_map.terrain_layer[idx],
                         current_map.flags_layer[idx],
                         current_map.continent_layer[idx]);
-            for (const auto& u : current_map.placed_units) {
+            for (size_t i = 0; i < current_map.placed_units.size(); ++i) {
+                const auto& u = current_map.placed_units[i];
                 if (u.x == hover_x && u.y == hover_y) {
-                    const lb::EntityBlueprint* bp = game_data.find_by_theme_and_role(current_map.tileset_name, u.role_cat, u.unit_index);
+                    const lb::EntityBlueprint* bp = resolved_units[i].bp;
                     ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f), "Unit/Bldg: %s (Slot %u, Grp %u)",
-                                       bp ? bp->display_name.c_str() : lb::GameData::role_category_name(u.role_cat),
+                                       resolved_units[i].label,
                                        u.player_slot, u.group_id);
                     if (bp) {
                         ImGui::TextDisabled("  %s | HP:%u Cost:%u Rng:%u",
@@ -633,12 +712,32 @@ int main(int argc, char** argv) {
         ImGui::EndChild();
         ImGui::End();
 
-        // Optional floating Blueprints & Factions Browser window
+        // Optional floating Blueprints & Factions Browser window (cached filter + ImGuiListClipper!)
         if (show_blueprints) {
             ImGui::SetNextWindowSize(ImVec2(760, 520), ImGuiCond_FirstUseEver);
             if (ImGui::Begin("Blueprints & Factions Database", &show_blueprints)) {
                 ImGui::InputTextWithHint("##bpfilter", "Search entities or factions (e.g. Dragon, Pirate, KCM01)...",
                                          bp_filter_buf, sizeof(bp_filter_buf));
+
+                if (cached_bp_filter != bp_filter_buf) {
+                    cached_bp_filter = bp_filter_buf;
+                    filtered_entities.clear();
+                    for (size_t i = 0; i < game_data.entities.size(); ++i) {
+                        const auto& e = game_data.entities[i];
+                        if (contains_ci(e.internal_name, cached_bp_filter) ||
+                            contains_ci(e.display_name, cached_bp_filter) ||
+                            contains_ci(e.asset_path, cached_bp_filter)) {
+                            filtered_entities.push_back(i);
+                        }
+                    }
+                    filtered_factions.clear();
+                    for (size_t i = 0; i < game_data.factions.size(); ++i) {
+                        if (contains_ci(game_data.factions[i].name, cached_bp_filter)) {
+                            filtered_factions.push_back(i);
+                        }
+                    }
+                }
+
                 if (ImGui::BeginTabBar("DbTabs")) {
                     if (ImGui::BeginTabItem("Entities (551)")) {
                         if (ImGui::BeginTable("EntTable", 8, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY)) {
@@ -653,25 +752,25 @@ int main(int argc, char** argv) {
                             ImGui::TableSetupColumn("Asset Path", ImGuiTableColumnFlags_WidthStretch);
                             ImGui::TableHeadersRow();
 
-                            for (const auto& e : game_data.entities) {
-                                if (!contains_ci(e.internal_name, bp_filter_buf) &&
-                                    !contains_ci(e.display_name, bp_filter_buf) &&
-                                    !contains_ci(e.asset_path, bp_filter_buf)) {
-                                    continue;
+                            ImGuiListClipper clipper;
+                            clipper.Begin(static_cast<int>(filtered_entities.size()));
+                            while (clipper.Step()) {
+                                for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+                                    const auto& e = game_data.entities[filtered_entities[static_cast<size_t>(row)]];
+                                    ImGui::TableNextRow();
+                                    ImGui::TableNextColumn(); ImGui::Text("%u", e.id);
+                                    ImGui::TableNextColumn(); ImGui::TextUnformatted(e.internal_name.c_str());
+                                    ImGui::TableNextColumn(); ImGui::TextUnformatted(e.display_name.c_str());
+                                    const char* kstr = "Coll";
+                                    if (e.kind == lb::EntityKind::Unit) kstr = (e.render_mode == 2) ? "Unit 3D" : "Unit 2D";
+                                    else if (e.kind == lb::EntityKind::Building) kstr = "Building";
+                                    else if (e.kind == lb::EntityKind::Projectile) kstr = "Proj";
+                                    ImGui::TableNextColumn(); ImGui::TextUnformatted(kstr);
+                                    ImGui::TableNextColumn(); if (e.raw_type == 0) ImGui::Text("%u", e.max_hp); else ImGui::TextDisabled("-");
+                                    ImGui::TableNextColumn(); if (e.raw_type == 0) ImGui::Text("%u", e.cost); else ImGui::TextDisabled("-");
+                                    ImGui::TableNextColumn(); if (e.raw_type == 0) ImGui::Text("%u", e.attack_range); else ImGui::TextDisabled("-");
+                                    ImGui::TableNextColumn(); ImGui::TextUnformatted(e.asset_path.c_str());
                                 }
-                                ImGui::TableNextRow();
-                                ImGui::TableNextColumn(); ImGui::Text("%u", e.id);
-                                ImGui::TableNextColumn(); ImGui::TextUnformatted(e.internal_name.c_str());
-                                ImGui::TableNextColumn(); ImGui::TextUnformatted(e.display_name.c_str());
-                                const char* kstr = "Coll";
-                                if (e.kind == lb::EntityKind::Unit) kstr = (e.render_mode == 2) ? "Unit 3D" : "Unit 2D";
-                                else if (e.kind == lb::EntityKind::Building) kstr = "Building";
-                                else if (e.kind == lb::EntityKind::Projectile) kstr = "Proj";
-                                ImGui::TableNextColumn(); ImGui::TextUnformatted(kstr);
-                                ImGui::TableNextColumn(); if (e.raw_type == 0) ImGui::Text("%u", e.max_hp); else ImGui::TextDisabled("-");
-                                ImGui::TableNextColumn(); if (e.raw_type == 0) ImGui::Text("%u", e.cost); else ImGui::TextDisabled("-");
-                                ImGui::TableNextColumn(); if (e.raw_type == 0) ImGui::Text("%u", e.attack_range); else ImGui::TextDisabled("-");
-                                ImGui::TableNextColumn(); ImGui::TextUnformatted(e.asset_path.c_str());
                             }
                             ImGui::EndTable();
                         }
@@ -680,8 +779,8 @@ int main(int argc, char** argv) {
 
                     if (ImGui::BeginTabItem("Factions (130)")) {
                         if (ImGui::BeginChild("FacList")) {
-                            for (const auto& f : game_data.factions) {
-                                if (!contains_ci(f.name, bp_filter_buf)) continue;
+                            for (size_t fi : filtered_factions) {
+                                const auto& f = game_data.factions[fi];
                                 char hdr[128];
                                 std::snprintf(hdr, sizeof(hdr), "#%03u  %s  (%zu blueprints)", f.id, f.name.c_str(), f.roster_bp_ids.size());
                                 if (ImGui::TreeNode(hdr)) {
@@ -721,14 +820,30 @@ int main(int argc, char** argv) {
         }
 
         ImGui::Render();
-        glViewport(0, 0, win_w, win_h);
+        int fb_w = 0, fb_h = 0;
+        SDL_GL_GetDrawableSize(window, &fb_w, &fb_h);
+        glViewport(0, 0, fb_w, fb_h);
         glClearColor(0.10f, 0.11f, 0.13f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+
+        const uint64_t pre_swap = SDL_GetPerformanceCounter();
+        last_cpu_ms = static_cast<float>((pre_swap - frame_start) * 1000.0 / perf_freq);
+
         SDL_GL_SwapWindow(window);
+#ifdef _WIN32
+        if (sync_mode == 0) {
+            glFinish();
+            DwmFlush();
+        }
+#endif
+        const uint64_t post_swap = SDL_GetPerformanceCounter();
+        last_swap_ms = static_cast<float>((post_swap - pre_swap) * 1000.0 / perf_freq);
     }
 
     map_tex.destroy();
+    terrain_tex.destroy();
+    continent_tex.destroy();
     atlas_tex.destroy();
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL2_Shutdown();

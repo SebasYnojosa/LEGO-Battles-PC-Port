@@ -62,6 +62,7 @@ target_link_libraries(lego_battles_pc PRIVATE
     SDL2::SDL2-static
     imgui_lib
     OpenGL::GL
+    $<$<PLATFORM_ID:Windows>:dwmapi>
 )
 
 if(MSVC)
