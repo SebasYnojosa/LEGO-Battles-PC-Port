@@ -1,6 +1,7 @@
 #include "core/nds_rom.hpp"
 #include "data/game_data.hpp"
 #include "gfx/nitro_gfx.hpp"
+#include "gfx/sprite_bank.hpp"
 #include "map/map_loader.hpp"
 
 #include <SDL.h>
@@ -285,6 +286,11 @@ int main(int argc, char** argv) {
     ImGui_ImplSDL2_InitForOpenGL(window, gl_ctx);
     ImGui_ImplOpenGL3_Init("#version 130");
 
+    lb::SpriteBank sprite_bank;
+    if (!sprite_bank.init(rom, &err)) {
+        std::cerr << "Warning: SpriteBank init failed: " << err << "\n";
+    }
+
     lb::LoadedMap current_map;
     GlTexture map_tex;
     GlTexture terrain_tex;
@@ -295,6 +301,7 @@ int main(int argc, char** argv) {
         const char* label = "";
     };
     std::vector<ResolvedUnit> resolved_units;
+    std::vector<size_t> sorted_unit_order;
     int selected_map_idx = 0;
     std::string status_msg;
 
@@ -357,14 +364,23 @@ int main(int argc, char** argv) {
 
         // Pre-resolve blueprint pointers & labels for placed units once (avoids per-frame scans)
         resolved_units.resize(current_map.placed_units.size());
+        sorted_unit_order.resize(current_map.placed_units.size());
         for (size_t i = 0; i < current_map.placed_units.size(); ++i) {
             const auto& u = current_map.placed_units[i];
-            const lb::EntityBlueprint* bp = game_data.find_by_theme_and_role(current_map.tileset_name, u.role_cat, u.unit_index);
+            const lb::EntityBlueprint* bp = game_data.find_by_theme_and_role(current_map.tileset_name, u.player_slot, u.role_cat, u.unit_index);
             resolved_units[i].bp = bp;
             resolved_units[i].label = (bp && !bp->display_name.empty())
                                           ? bp->display_name.c_str()
                                           : lb::GameData::role_category_name(u.role_cat);
+            sorted_unit_order[i] = i;
         }
+        // Y-sort once per map load so units/buildings further south render cleanly in front
+        std::sort(sorted_unit_order.begin(), sorted_unit_order.end(), [&](size_t a, size_t b) {
+            const auto& ua = current_map.placed_units[a];
+            const auto& ub = current_map.placed_units[b];
+            if (ua.y != ub.y) return ua.y < ub.y;
+            return ua.x < ub.x;
+        });
 
         int aw = 0, ah = 0;
         auto atlas_rgba = lb::render_tileset_atlas_rgba(current_map.tileset_gfx, current_map.tileset_pal, aw, ah);
@@ -382,14 +398,22 @@ int main(int argc, char** argv) {
     bool show_terrain_overlay = false;
     bool show_continent_overlay = false;
     bool show_units = true;
+    bool show_2d_sprites = true;
+    bool animate_sprites = true;
+    bool show_unit_labels = false;
     bool show_items = true;
     bool show_triggers = true;
     bool show_markers = false;
     bool show_mines = true;
     bool show_atlas = false;
     bool show_blueprints = false;
+    bool show_sprite_viewer = false;
+    int sv_selected_idx = 0;
+    int sv_team_idx = 1; // 0=Red, 1=Blue, 2=Green, 3=Gold, 4=Purple, 5=White
+    float anim_time = 0.0f;
     char filter_buf[128]{};
     char bp_filter_buf[128]{};
+    char sv_filter_buf[128]{};
     std::string cached_bp_filter = "\x01"; // Force initial filter population
     std::vector<size_t> filtered_entities;
     std::vector<size_t> filtered_factions;
@@ -406,6 +430,9 @@ int main(int argc, char** argv) {
         const uint64_t frame_start = SDL_GetPerformanceCounter();
         const float dt = std::min(0.05f, static_cast<float>((frame_start - prev_ticks) / perf_freq));
         prev_ticks = frame_start;
+        if (animate_sprites) {
+            anim_time += dt;
+        }
 
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
@@ -538,27 +565,55 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Optional EVNT Pre-placed Units & Buildings (viewport-culled, pre-resolved labels)
+        // Optional EVNT Pre-placed Units & Buildings (Y-sorted, viewport-culled, real 2D LEGO sprites!)
         if (show_units) {
-            for (size_t i = 0; i < current_map.placed_units.size(); ++i) {
-                const auto& u = current_map.placed_units[i];
+            for (size_t idx : sorted_unit_order) {
+                const auto& u = current_map.placed_units[idx];
                 const float cx = cam_x + (u.x + 0.5f) * cell_w;
                 const float cy = cam_y + (u.y + 0.5f) * cell_h;
-                if (cx + 120.0f < 300.0f || cx - 20.0f > win_w || cy + 20.0f < 0.0f || cy - 20.0f > win_h) continue;
-                const ImU32 col = player_slot_color(u.player_slot);
-                const bool is_building = (u.role_cat >= 7);
-                if (is_building) {
-                    const float rx = std::max(6.5f, 8.5f * zoom);
-                    const float ry = std::max(5.5f, 6.5f * zoom);
-                    bg->AddRectFilled(ImVec2(cx - rx, cy - ry), ImVec2(cx + rx, cy + ry), col, 2.0f);
-                    bg->AddRect(ImVec2(cx - rx, cy - ry), ImVec2(cx + rx, cy + ry), IM_COL32(10, 10, 10, 255), 2.0f, 0, 2.0f);
-                } else {
-                    const float r = std::max(5.0f, 6.0f * zoom);
-                    bg->AddCircleFilled(ImVec2(cx, cy), r, col);
-                    bg->AddCircle(ImVec2(cx, cy), r, IM_COL32(10, 10, 10, 255), 0, 2.0f);
+                if (cx + 80.0f * zoom < 300.0f || cx - 80.0f * zoom > win_w ||
+                    cy + 80.0f * zoom < 0.0f || cy - 80.0f * zoom > win_h) {
+                    continue;
                 }
-                if (zoom >= 0.85f) {
-                    bg->AddText(ImVec2(cx + 8.0f, cy - 7.0f), IM_COL32(255, 255, 255, 255), resolved_units[i].label);
+
+                const lb::EntityBlueprint* bp = resolved_units[idx].bp;
+                bool drew_sprite = false;
+                if (show_2d_sprites && bp != nullptr) {
+                    lb::SpriteDrawSpec spec{};
+                    const int subpal = lb::SpriteBank::subpalette_for_slot(u.player_slot);
+                    // Offset each unit's animation phase slightly so armies don't walk in robotic lockstep
+                    const float phase = anim_time + static_cast<float>((u.x * 13 + u.y * 7) & 15) * 0.11f;
+                    if (sprite_bank.resolve_entity_sprite(rom, *bp, subpal, 4, phase, animate_sprites, spec)) {
+                        const float dw = static_cast<float>(spec.src_w) * zoom;
+                        const float dh = static_cast<float>(spec.src_h) * zoom;
+                        const float x0 = cx - dw * spec.anchor_x;
+                        const float y0 = cy - dh * spec.anchor_y;
+                        const ImVec2 uv0(static_cast<float>(spec.src_x) / static_cast<float>(spec.tex_w),
+                                         static_cast<float>(spec.src_y) / static_cast<float>(spec.tex_h));
+                        const ImVec2 uv1(static_cast<float>(spec.src_x + spec.src_w) / static_cast<float>(spec.tex_w),
+                                         static_cast<float>(spec.src_y + spec.src_h) / static_cast<float>(spec.tex_h));
+                        bg->AddImage(static_cast<ImTextureID>(spec.tex_id), ImVec2(x0, y0), ImVec2(x0 + dw, y0 + dh), uv0, uv1);
+                        drew_sprite = true;
+                    }
+                }
+
+                if (!drew_sprite) {
+                    const ImU32 col = player_slot_color(u.player_slot);
+                    const bool is_building = (u.role_cat >= 7);
+                    if (is_building) {
+                        const float rx = std::max(6.5f, 8.5f * zoom);
+                        const float ry = std::max(5.5f, 6.5f * zoom);
+                        bg->AddRectFilled(ImVec2(cx - rx, cy - ry), ImVec2(cx + rx, cy + ry), col, 2.0f);
+                        bg->AddRect(ImVec2(cx - rx, cy - ry), ImVec2(cx + rx, cy + ry), IM_COL32(10, 10, 10, 255), 2.0f, 0, 2.0f);
+                    } else {
+                        const float r = std::max(5.0f, 6.0f * zoom);
+                        bg->AddCircleFilled(ImVec2(cx, cy), r, col);
+                        bg->AddCircle(ImVec2(cx, cy), r, IM_COL32(10, 10, 10, 255), 0, 2.0f);
+                    }
+                }
+
+                if (show_unit_labels && zoom >= 0.75f) {
+                    bg->AddText(ImVec2(cx + 8.0f, cy - 7.0f), IM_COL32(255, 255, 255, 255), resolved_units[idx].label);
                 }
             }
         }
@@ -646,6 +701,14 @@ int main(int argc, char** argv) {
         }
 
         ImGui::Checkbox("Units & Buildings (EVNT)", &show_units);
+        if (show_units) {
+            ImGui::Indent(12.0f);
+            ImGui::Checkbox("2D LEGO Sprites", &show_2d_sprites);
+            ImGui::SameLine();
+            ImGui::Checkbox("Animate", &animate_sprites);
+            ImGui::Checkbox("Unit Labels", &show_unit_labels);
+            ImGui::Unindent(12.0f);
+        }
         ImGui::Checkbox("Collectibles (EVNT)", &show_items);
         ImGui::SameLine();
         ImGui::Checkbox("Triggers (!TRIG)", &show_triggers);
@@ -659,6 +722,7 @@ int main(int argc, char** argv) {
         ImGui::Checkbox("Tileset Atlas", &show_atlas);
         ImGui::SameLine();
         ImGui::Checkbox("Blueprints DB", &show_blueprints);
+        ImGui::Checkbox("Sprite Sheet Viewer", &show_sprite_viewer);
 
         // Hover inspector
         ImGui::Separator();
@@ -805,6 +869,47 @@ int main(int argc, char** argv) {
             ImGui::End();
         }
 
+        // Optional floating Sprite Sheet Viewer (all 300+ Sprites/*.NCBR with team color switcher!)
+        if (show_sprite_viewer) {
+            ImGui::SetNextWindowSize(ImVec2(760, 520), ImGuiCond_FirstUseEver);
+            if (ImGui::Begin("Sprite Sheet Viewer (Sprites/*.NCBR)", &show_sprite_viewer)) {
+                static const char* team_names[] = {"Red (Pal 0)", "Blue (Pal 2)", "Green (Pal 4)", "Gold (Pal 6)", "Purple (Pal 8)", "White (Pal 10)"};
+                static const int team_subpals[] = {0, 2, 4, 6, 8, 10};
+                ImGui::SetNextItemWidth(160.0f);
+                ImGui::Combo("Team Palette", &sv_team_idx, team_names, 6);
+                ImGui::SameLine();
+                ImGui::InputTextWithHint("##svfilter", "Filter sprites (e.g. k_hrm, bld_mtd, p_mel)...", sv_filter_buf, sizeof(sv_filter_buf));
+
+                const auto& ncbrs = sprite_bank.all_sprite_ncbrs();
+                ImGui::BeginChild("SvList", ImVec2(220, 0), true);
+                for (int i = 0; i < static_cast<int>(ncbrs.size()); ++i) {
+                    if (!contains_ci(ncbrs[static_cast<size_t>(i)], sv_filter_buf)) continue;
+                    const bool sel = (i == sv_selected_idx);
+                    if (ImGui::Selectable(ncbrs[static_cast<size_t>(i)].c_str(), sel)) {
+                        sv_selected_idx = i;
+                    }
+                }
+                ImGui::EndChild();
+
+                ImGui::SameLine();
+                ImGui::BeginChild("SvPreview", ImVec2(0, 0), true);
+                if (sv_selected_idx >= 0 && sv_selected_idx < static_cast<int>(ncbrs.size())) {
+                    const std::string& spath = ncbrs[static_cast<size_t>(sv_selected_idx)];
+                    const lb::SpriteTexture* stex = sprite_bank.get_ncbr_texture(rom, spath, team_subpals[sv_team_idx]);
+                    if (stex) {
+                        ImGui::Text("%s (%dx%d px)", spath.c_str(), stex->width, stex->height);
+                        const float scale = (stex->width <= 128) ? 3.0f : 2.0f;
+                        ImGui::Image(static_cast<ImTextureID>(stex->gl_id),
+                                     ImVec2(stex->width * scale, stex->height * scale));
+                    } else {
+                        ImGui::TextDisabled("Could not decode %s", spath.c_str());
+                    }
+                }
+                ImGui::EndChild();
+            }
+            ImGui::End();
+        }
+
         // Optional floating Tileset Atlas window
         if (show_atlas && atlas_tex.id != 0) {
             ImGui::SetNextWindowSize(ImVec2(320, 600), ImGuiCond_FirstUseEver);
@@ -841,6 +946,7 @@ int main(int argc, char** argv) {
         last_swap_ms = static_cast<float>((post_swap - pre_swap) * 1000.0 / perf_freq);
     }
 
+    sprite_bank.clear_textures();
     map_tex.destroy();
     terrain_tex.destroy();
     continent_tex.destroy();

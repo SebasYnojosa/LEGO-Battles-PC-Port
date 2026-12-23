@@ -50,8 +50,8 @@ struct GameData {
     const std::string& loc(uint16_t id) const;
     const EntityBlueprint* find_entity(uint16_t bp_id) const;
     const EntityBlueprint* find_collectible(uint8_t coll_idx) const;
-    // Resolve a representative blueprint for a map theme ("KingTileset"/"PirateTileset"/"MarsTileset") + role category + sub-index
-    const EntityBlueprint* find_by_theme_and_role(const std::string& tileset_name, uint8_t role_cat, uint8_t unit_idx) const;
+    // Resolve a representative blueprint for a map theme + player slot + role category + sub-index
+    const EntityBlueprint* find_by_theme_and_role(const std::string& tileset_name, uint8_t player_slot, uint8_t role_cat, uint8_t unit_idx) const;
 
     static const char* role_category_name(uint8_t role_cat);
 };

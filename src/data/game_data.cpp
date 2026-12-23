@@ -184,11 +184,14 @@ const EntityBlueprint* GameData::find_collectible(uint8_t coll_idx) const {
     return nullptr;
 }
 
-const EntityBlueprint* GameData::find_by_theme_and_role(const std::string& tileset_name, uint8_t role_cat, uint8_t unit_idx) const {
-    // Match prefix by theme: King -> "K_", Pirate -> "P_", Mars -> "E_" (Earth/Space)
-    const char* prefix = "K_";
-    if (tileset_name.rfind("Pirate", 0) == 0) prefix = "P_";
-    else if (tileset_name.rfind("Mars", 0) == 0) prefix = "E_";
+const EntityBlueprint* GameData::find_by_theme_and_role(const std::string& tileset_name, uint8_t player_slot, uint8_t role_cat, uint8_t unit_idx) const {
+    // Theme factions: Slot 0 = Good (King/Pirate/Earth), Slot 1+ = Rival (Wizard/Imperial/Alien)
+    const char* prefix = (player_slot == 1) ? "W_" : "K_";
+    if (tileset_name.rfind("Pirate", 0) == 0) {
+        prefix = (player_slot == 1) ? "I_" : "P_";
+    } else if (tileset_name.rfind("Mars", 0) == 0) {
+        prefix = (player_slot == 1) ? "A_" : "E_";
+    }
 
     const EntityBlueprint* fallback = nullptr;
     uint8_t match_count = 0;
