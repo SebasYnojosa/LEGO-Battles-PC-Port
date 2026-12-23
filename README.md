@@ -19,8 +19,11 @@ All game assets (maps, tilesets, palettes, blueprints, sprites, 3D models, audio
   - [x] Ghidra project & ARM9 import (`tools/setup_ghidra.ps1`, `tools/ghidra_scripts/InitNdsArm9.java`): `ARM:LE:32:v5t` @ `0x02000000`, DS memory regions (`ITCM`, `DTCM`, `HW_IO`, `VRAM`, `OAM`, `MAIN_RAM_BSS_HEAP`), entry `_start @ 0x02000800`
   - [x] Auto-labeled **511 C++ classes**, **511 vtables**, and **2,458 unique virtual methods** (1,240 newly discovered) inside Ghidra (`tools/apply_ghidra_rtti.ps1`, `tools/ghidra_scripts/ApplyRttiVtables.java`)
   - [x] Reusable headless decompiler (`tools/decompile_refs.ps1`, `tools/ghidra_scripts/DecompileRefs.java`) & decoded map section dispatch (`TERR`/`EVNT`/`TRIG`/`MINE`/`MARK`) + `BP/Entities.ebp` record layout (Unit `0x7C` B, Structure `0x74` B, Collectible `0x70` B)
-- [ ] **Milestone 3 — Entities, Sprites, 3D Models & Audio**
-  - Render 2D cell animations (`NCER`/`NANR`), 3D units (`NSBMD`/`NSBCA`), localization (`LOC/*.lng`), and `SDAT` audio
+- [ ] **Milestone 3 — Blueprints, Sprites, 3D Models & Audio**
+  - [x] Decoded `LOC/*.lng` (`3,064` localized strings), `BP/Entities.ebp` (`551` blueprints: `90` units, `92` buildings, `27` projectiles, `342` collectibles with HP, cost, build time, range, speed, projectile ID, and sprite/model paths), and `BP/Factions.fbp` (`130` factions, 64 B each) (`tools/dump_blueprints.py`)
+  - [ ] Parse `EVNT` & `!TRIG` in C++ and display pre-placed units, buildings, collectibles, and trigger zones on maps
+  - [ ] Render 2D cell animations (`NCER`/`NANR`) and 3D units (`NSBMD`/`NSBCA`)
+  - [ ] Decode `Sound/sound_data.sdat` audio
 - [ ] **Milestone 4 — Playable Native RTS Simulation (`Battles::Sim`)**
   - Pathfinding (`AstarPlotter`), unit commands, combat, economy, spells, and mission scripts
 
@@ -55,6 +58,7 @@ lego-battles/
     ├── build.ps1            # Windows MSVC + CMake + Ninja build helper
     ├── unpack_nds.ps1       # Extracts NitroFS, ARM9/ARM7, and overlays for RE
     ├── scan_rtti.py         # Scans decompressed ARM9 for C++ RTTI & vtables
+    ├── dump_blueprints.py   # Decodes LOC/*.lng, BP/Entities.ebp, and BP/Factions.fbp
     ├── setup_ghidra.ps1     # Imports arm9_decomp.bin into Ghidra and runs auto-analysis
     ├── apply_ghidra_rtti.ps1 # Applies RTTI classes, vtables, and virtual methods to Ghidra
     ├── decompile_refs.ps1   # Headlessly decompiles functions by string, symbol, or address
@@ -139,6 +143,9 @@ powershell -ExecutionPolicy Bypass -File tools\apply_ghidra_rtti.ps1
 
 # Decompile any ARM9 function(s) by string reference, class/function name, or hex address
 powershell -ExecutionPolicy Bypass -File tools\decompile_refs.ps1 -OutFile extracted\decomp\out.c -Queries "str:entities.ebp","fn:AstarPlotter","addr:0x020a3944"
+
+# Dump all decoded localized strings, 551 entity blueprints, and 130 factions
+python tools\dump_blueprints.py
 ```
 
 ---
