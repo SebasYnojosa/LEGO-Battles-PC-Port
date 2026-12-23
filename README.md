@@ -16,7 +16,8 @@ All game assets (maps, tilesets, palettes, blueprints, sprites, 3D models, audio
   - Native Windows SDL2 + OpenGL + Dear ImGui Map Viewer & Tile Inspector verified across **all 122 maps**
 - [ ] **Milestone 2 — ARM9 Reverse Engineering (Ghidra + RTTI)**
   - [x] Automated ARM9 C++ RTTI scanner (`tools/scan_rtti.py`): recovered **512 classes**, **511 vtables**, and **3,828 virtual method slots**
-  - [ ] Import `arm9_decomp.bin` into Ghidra & auto-label all `Battles::*` classes and vtables
+  - [x] Ghidra project & ARM9 import (`tools/setup_ghidra.ps1`, `tools/ghidra_scripts/InitNdsArm9.java`): `ARM:LE:32:v5t` @ `0x02000000`, DS memory regions (`ITCM`, `DTCM`, `HW_IO`, `VRAM`, `OAM`, `MAIN_RAM_BSS_HEAP`), entry `_start @ 0x02000800`
+  - [ ] Auto-label all 512 `Battles::*` classes, vtables, and virtual methods inside Ghidra
   - [ ] Decode `BP/Entities.ebp`, `BP/Factions.fbp`, `Maps` `EVNT`/`!TRIG` sections, and core `Battles::Sim` logic
 - [ ] **Milestone 3 — Entities, Sprites, 3D Models & Audio**
   - Render 2D cell animations (`NCER`/`NANR`), 3D units (`NSBMD`/`NSBCA`), localization (`LOC/*.lng`), and `SDAT` audio
@@ -53,7 +54,10 @@ lego-battles/
 └── tools/
     ├── build.ps1            # Windows MSVC + CMake + Ninja build helper
     ├── unpack_nds.ps1       # Extracts NitroFS, ARM9/ARM7, and overlays for RE
-    └── scan_rtti.py         # Scans decompressed ARM9 for C++ RTTI & vtables
+    ├── scan_rtti.py         # Scans decompressed ARM9 for C++ RTTI & vtables
+    ├── setup_ghidra.ps1     # Imports arm9_decomp.bin into Ghidra and runs auto-analysis
+    └── ghidra_scripts/
+        └── InitNdsArm9.java # Configures NDS memory regions & _start @ 0x02000800
 ```
 
 ---
@@ -64,7 +68,7 @@ lego-battles/
 - **CMake** (3.25+)
 - **Ninja**
 - **Git** (used by CMake `FetchContent` to download SDL2 and Dear ImGui automatically)
-- *(For reverse engineering)* **Python 3.12+**, **OpenJDK 21**, and **Ghidra**
+- *(For reverse engineering)* **Python 3.12+**, **OpenJDK 25+** (for Ghidra 12.2+), and **Ghidra**
 
 Quick install with `winget`:
 ```powershell
@@ -122,6 +126,9 @@ powershell -ExecutionPolicy Bypass -File tools\unpack_nds.ps1
 
 # Scan decompressed ARM9 for C++ RTTI typeinfo, inheritance, and vtables
 python tools\scan_rtti.py
+
+# Create the Ghidra project (ghidra_proj/lego_battles) and import arm9_decomp.bin
+powershell -ExecutionPolicy Bypass -File tools\setup_ghidra.ps1
 ```
 
 ---
