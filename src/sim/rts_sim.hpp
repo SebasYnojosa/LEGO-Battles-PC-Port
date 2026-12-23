@@ -16,6 +16,11 @@ enum class MoveDomain : uint8_t {
     Air = 2
 };
 
+enum class MovementStyle : uint8_t {
+    ExactDS = 0,      // Authentic DS: shared clicked goal + DirectVectorSeeker + AlignToTileSeeker [6..17]x[6..9]px
+    GridSnapped = 1   // Classic PC RTS: spiral spread formation + exact tile-center stopping (tx+0.5, ty+0.5)
+};
+
 struct SimEntity {
     uint32_t id = 0;
     const EntityBlueprint* bp = nullptr;
@@ -63,6 +68,7 @@ struct SimEntity {
     int step_to_x = -1;
     int step_to_y = -1;
     bool in_tile_step = false;
+    bool aligning_to_tile = false; // Exact DS AlignToTileSeeker phase (FUN_020550d8 / FUN_020559cc)
     float wait_timer = 0.0f;
     int replan_attempts = 0;
 };
@@ -84,8 +90,11 @@ public:
     size_t select_at_point(float tile_x, float tile_y, bool additive, uint8_t player_slot = 0);
     size_t select_in_box(float x0, float y0, float x1, float y1, bool additive, uint8_t player_slot = 0);
 
-    // Command selected movable units to move to target tile (spreads into formation + A* pathing)
+    // Command selected movable units to move to target tile
     bool issue_move_order(int goal_tx, int goal_ty);
+
+    void set_movement_style(MovementStyle style) { movement_style_ = style; }
+    MovementStyle movement_style() const { return movement_style_; }
 
     // Grid & A* pathfinding (8-directional with corner-cutting prevention & optional OccupationGrid avoidance)
     bool is_cell_walkable(int tx, int ty, MoveDomain domain) const;
@@ -112,9 +121,11 @@ private:
     const SimEntity* find_entity_by_id(uint32_t id) const;
     static MoveDomain infer_move_domain(const EntityBlueprint* bp, uint8_t role_cat);
     static void update_facing_from_delta(SimEntity& e, float dx, float dy);
+    static bool is_in_ds_align_box(const SimEntity& e);
 
     int width_ = 0;
     int height_ = 0;
+    MovementStyle movement_style_ = MovementStyle::ExactDS;
     std::vector<uint8_t> eff_terrain_; // 0=Grass, 1=Tree, 2=Dirt/Bridge, 3=Water, 5=Cliff, 9=Wall/Building
     std::vector<uint32_t> occ_land_;   // Battles::Sim::OccupationGrid (0=free, else SimEntity::id)
     std::vector<uint32_t> occ_water_;

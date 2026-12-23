@@ -70,6 +70,14 @@ void RtsSim::update_facing_from_delta(SimEntity& e, float dx, float dy) {
     e.yaw_deg = 90.0f - deg;
 }
 
+bool RtsSim::is_in_ds_align_box(const SimEntity& e) {
+    // Exact Nintendo DS AlignToTileSeeker tolerance check (verified from ARM9 FUN_020559cc @ 0x020559cc):
+    // Within a 24x16 pixel tile (center = (12, 8)), aligned iff sub_x in [6..17] px and sub_y in [6..9] px!
+    const float sub_x = (e.x - static_cast<float>(e.tile_x)) * 24.0f;
+    const float sub_y = (e.y - static_cast<float>(e.tile_y)) * 16.0f;
+    return (sub_x >= 6.0f && sub_x <= 17.0f && sub_y >= 6.0f && sub_y <= 9.0f);
+}
+
 void RtsSim::reset_from_map(const LoadedMap& map, const GameData& game_data) {
     width_ = map.width;
     height_ = map.height;
@@ -440,29 +448,81 @@ bool RtsSim::issue_move_order(int goal_tx, int goal_ty) {
     }
     if (movers.empty()) return false;
 
-    // Exact Nintendo DS behavior (verified from ARM9 FUN_0208488c HandleMoveEntitiesCommand
-    // & FUN_02065d94 CombatMoveEntityCommand):
-    // NO predefined formation! Every selected unit receives the exact same clicked destination tile
-    // (goal_tx, goal_ty) and marches toward it, organically settling into nearby free cells via
-    // OccupationGrid::FindNearest as they arrive.
+    static constexpr int kSpiral[25][2] = {
+        {0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1},
+        {1, 1}, {-1, 1}, {1, -1}, {-1, -1},
+        {2, 0}, {-2, 0}, {0, 2}, {0, -2},
+        {2, 1}, {-2, 1}, {2, -1}, {-2, -1},
+        {1, 2}, {-1, 2}, {1, -2}, {-1, -2},
+        {2, 2}, {-2, 2}, {2, -2}, {-2, -2}
+    };
+
     bool any_moved = false;
+    std::vector<std::pair<int, int>> used_goals;
     for (SimEntity* mp : movers) {
         SimEntity& e = *mp;
-        auto [tx, ty] = find_nearest_walkable(goal_tx, goal_ty, e.domain, 10, 0);
+        int tx = goal_tx;
+        int ty = goal_ty;
+
+        if (movement_style_ == MovementStyle::ExactDS) {
+            // Exact Nintendo DS behavior (ARM9 FUN_0208488c HandleMoveEntitiesCommand & FUN_02065d94):
+            // NO predefined formation — every selected unit receives the exact same clicked tile!
+            auto [wx, wy] = find_nearest_walkable(goal_tx, goal_ty, e.domain, 10, 0);
+            tx = wx;
+            ty = wy;
+        } else {
+            // Grid-Snapped PC RTS mode: assign distinct spiral offsets around the clicked tile
+            for (int s = 0; s < 25; ++s) {
+                const int cx = goal_tx + kSpiral[s][0];
+                const int cy = goal_ty + kSpiral[s][1];
+                if (!is_cell_walkable(cx, cy, e.domain)) continue;
+                bool taken = false;
+                for (const auto& ug : used_goals) {
+                    if (ug.first == cx && ug.second == cy) {
+                        taken = true;
+                        break;
+                    }
+                }
+                if (!taken) {
+                    tx = cx;
+                    ty = cy;
+                    used_goals.push_back({cx, cy});
+                    break;
+                }
+            }
+            if (!is_cell_walkable(tx, ty, e.domain)) {
+                auto [wx, wy] = find_nearest_walkable(goal_tx, goal_ty, e.domain, 10, 0);
+                tx = wx;
+                ty = wy;
+            }
+        }
         if (!is_cell_walkable(tx, ty, e.domain)) continue;
 
         // Plan from current reserved destination tile if mid-step, else current tile
         const int sx = e.in_tile_step ? e.step_to_x : e.tile_x;
         const int sy = e.in_tile_step ? e.step_to_y : e.tile_y;
         std::vector<std::pair<int, int>> new_path;
-        bool ok = find_path_astar(sx, sy, tx, ty, e.domain, new_path, 0);
+        bool ok = false;
+        if (movement_style_ == MovementStyle::GridSnapped) {
+            ok = find_path_astar(sx, sy, tx, ty, e.domain, new_path, e.id);
+        }
+        if (!ok || new_path.empty()) {
+            ok = find_path_astar(sx, sy, tx, ty, e.domain, new_path, 0);
+        }
         if (ok && !new_path.empty()) {
             e.path = std::move(new_path);
             e.path_idx = 0;
             e.goal_tx = tx;
             e.goal_ty = ty;
+            e.aligning_to_tile = false;
             e.wait_timer = 0.0f;
             e.replan_attempts = 0;
+            any_moved = true;
+        } else if (sx == tx && sy == ty && !e.in_tile_step) {
+            // Already on target tile: trigger AlignToTileSeeker if off-center
+            e.path.clear();
+            e.path_idx = 0;
+            e.aligning_to_tile = (movement_style_ == MovementStyle::ExactDS) ? !is_in_ds_align_box(e) : true;
             any_moved = true;
         }
     }
@@ -488,6 +548,8 @@ void RtsSim::update(float dt) {
         {1, 1}, {1, -1}, {-1, 1}, {-1, -1}
     };
 
+    const bool exact_ds = (movement_style_ == MovementStyle::ExactDS);
+
     for (auto& e : entities_) {
         if (!e.alive || e.is_building) continue;
         e.anim_phase += dt;
@@ -497,6 +559,40 @@ void RtsSim::update(float dt) {
 
         while (sub_iters < 3) {
             sub_iters++;
+
+            // 0. AlignToTileSeeker phase (exact DS MoveActionBase states 2/3/4 -> AlignToTileSeeker FUN_020550d8):
+            // Runs when finishing a move or pausing on a tile so a unit never rests straddling a border.
+            if (e.aligning_to_tile && !e.in_tile_step) {
+                if (exact_ds && is_in_ds_align_box(e)) {
+                    // Entered exact DS [6..17]x[6..9] px center tolerance box -> stop immediately!
+                    e.aligning_to_tile = false;
+                    e.is_moving = false;
+                    break;
+                }
+                const float cx = static_cast<float>(e.tile_x) + 0.5f;
+                const float cy = static_cast<float>(e.tile_y) + 0.5f;
+                const float dx = cx - e.x;
+                const float dy = cy - e.y;
+                const float dist = std::sqrt(dx * dx + dy * dy);
+                if (dist <= rem_step || dist < 1e-4f) {
+                    // Clamped to exact tile center (matches FUN_0205571c lines 61-67)
+                    update_facing_from_delta(e, dx, dy);
+                    e.x = cx;
+                    e.y = cy;
+                    e.aligning_to_tile = false;
+                    e.is_moving = false;
+                    break;
+                }
+                update_facing_from_delta(e, dx, dy);
+                e.x += (dx / dist) * rem_step;
+                e.y += (dy / dist) * rem_step;
+                e.is_moving = true;
+                if (exact_ds && is_in_ds_align_box(e)) {
+                    e.aligning_to_tile = false;
+                    e.is_moving = false;
+                }
+                break;
+            }
 
             // 1. If not currently stepping between two tiles, try to reserve the next tile in OccupationGrid
             if (!e.in_tile_step && e.path_idx < e.path.size()) {
@@ -523,6 +619,7 @@ void RtsSim::update(float dt) {
                     e.step_to_x = nx;
                     e.step_to_y = ny;
                     e.in_tile_step = true;
+                    e.aligning_to_tile = false;
                     e.wait_timer = 0.0f;
                     e.path_idx++;
                 } else {
@@ -543,11 +640,11 @@ void RtsSim::update(float dt) {
                         e.path.clear();
                         e.path_idx = 0;
                         e.wait_timer = 0.0f;
+                        e.aligning_to_tile = exact_ds ? !is_in_ds_align_box(e) : true;
                         break;
                     }
 
-                    // If the blocked tile is our final step and a stationary unit is already there, try DS FindNearest
-                    // (FUN_0207f134 radius = clamp(manhattan/4, 2, 4), only accept if strictly closer to clicked goal!)
+                    // Wait briefly if blocker is actively moving out of the way (WaitForObstaclePlotter)
                     const float wait_limit = blocker_moving ? 0.30f : 0.10f;
                     if (e.wait_timer >= wait_limit) {
                         const int cur_manh = std::abs(e.tile_x - e.goal_tx) + std::abs(e.tile_y - e.goal_ty);
@@ -558,9 +655,12 @@ void RtsSim::update(float dt) {
                         std::vector<std::pair<int, int>> replanned;
                         bool found_route = false;
                         // Try A* around occupied units to the closest free tile around the shared goal (if strictly closer)
-                        if (e.replan_attempts < 4 && e.goal_tx >= 0 && alt_manh < cur_manh &&
+                        if (e.replan_attempts < 4 && e.goal_tx >= 0 &&
+                            (exact_ds ? (alt_manh < cur_manh) : true) &&
                             !(alt_x == e.tile_x && alt_y == e.tile_y)) {
-                            if (find_path_astar(e.tile_x, e.tile_y, alt_x, alt_y, e.domain, replanned, e.id) &&
+                            const int tgt_x = exact_ds ? alt_x : e.goal_tx;
+                            const int tgt_y = exact_ds ? alt_y : e.goal_ty;
+                            if (find_path_astar(e.tile_x, e.tile_y, tgt_x, tgt_y, e.domain, replanned, e.id) &&
                                 !replanned.empty()) {
                                 e.path = std::move(replanned);
                                 e.path_idx = 0;
@@ -608,18 +708,22 @@ void RtsSim::update(float dt) {
                                     e.path_idx = 0;
                                 }
                             } else if (!blocker_moving || e.wait_timer >= 1.0f) {
-                                // Settled around the shared destination cluster (matches DS CombatMoveEntityCommand state 2/3)
+                                // Settled around the shared destination cluster -> run AlignToTileSeeker!
                                 e.path.clear();
                                 e.path_idx = 0;
                                 e.wait_timer = 0.0f;
+                                e.aligning_to_tile = exact_ds ? !is_in_ds_align_box(e) : true;
                             }
                         }
+                    } else if (exact_ds && !is_in_ds_align_box(e)) {
+                        // While waiting for a moving blocker, pull neatly into our current tile's center box
+                        e.aligning_to_tile = true;
                     }
                     break;
                 }
             }
 
-            // 2. Smoothly interpolate along the reserved 1-tile step (AlignToTileSeeker)
+            // 2. Smoothly interpolate along the reserved 1-tile step
             if (e.in_tile_step) {
                 const float wx = static_cast<float>(e.step_to_x) + 0.5f;
                 const float wy = static_cast<float>(e.step_to_y) + 0.5f;
@@ -627,6 +731,8 @@ void RtsSim::update(float dt) {
                 const float dy = wy - e.y;
                 const float dist = std::sqrt(dx * dx + dy * dy);
                 e.is_moving = true;
+
+                const bool has_more_steps = (e.path_idx < e.path.size());
 
                 if (dist <= rem_step || dist < 1e-4f) {
                     update_facing_from_delta(e, dx, dy);
@@ -642,19 +748,48 @@ void RtsSim::update(float dt) {
                     e.tile_y = e.step_to_y;
                     set_occupant(e.tile_x, e.tile_y, e.domain, e.id);
                     e.in_tile_step = false;
-                    if (e.path_idx >= e.path.size()) {
+                    if (!has_more_steps) {
                         e.path.clear();
                         e.path_idx = 0;
                         e.is_moving = false;
                         break;
                     }
                     if (rem_step <= 1e-4f) break;
-                    // Carry leftover step seamlessly into the next tile without a 1-frame hitch!
                     continue;
                 } else {
                     update_facing_from_delta(e, dx, dy);
                     e.x += (dx / dist) * rem_step;
                     e.y += (dy / dist) * rem_step;
+
+                    if (exact_ds) {
+                        const int cur_tx = static_cast<int>(std::floor(e.x));
+                        const int cur_ty = static_cast<int>(std::floor(e.y));
+                        if (cur_tx == e.step_to_x && cur_ty == e.step_to_y) {
+                            // Crossed into target integer tile (DirectVectorSeeker FUN_020559cc param_3==0)!
+                            if (occupant_at(e.step_from_x, e.step_from_y, e.domain) == e.id &&
+                                (e.step_from_x != e.step_to_x || e.step_from_y != e.step_to_y)) {
+                                set_occupant(e.step_from_x, e.step_from_y, e.domain, 0);
+                            }
+                            e.tile_x = e.step_to_x;
+                            e.tile_y = e.step_to_y;
+                            set_occupant(e.tile_x, e.tile_y, e.domain, e.id);
+
+                            if (has_more_steps) {
+                                // Smoothly transition to next waypoint without forcing exact center stop on every tile!
+                                e.in_tile_step = false;
+                            } else {
+                                // Final tile reached -> switch to AlignToTileSeeker ([6..17]x[6..9] px center box!)
+                                e.in_tile_step = false;
+                                e.path.clear();
+                                e.path_idx = 0;
+                                if (is_in_ds_align_box(e)) {
+                                    e.is_moving = false;
+                                } else {
+                                    e.aligning_to_tile = true;
+                                }
+                            }
+                        }
+                    }
                     break;
                 }
             } else {

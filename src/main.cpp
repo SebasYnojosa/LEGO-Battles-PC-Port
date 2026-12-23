@@ -535,7 +535,7 @@ int main(int argc, char** argv) {
     }
 
     SDL_Window* window = SDL_CreateWindow(
-        "LEGO Battles PC Port — Debugger",
+        "LEGO Battles PC Port - Debugger",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         init_w, init_h,
         SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI
@@ -628,13 +628,14 @@ int main(int argc, char** argv) {
     };
 
     auto fit_camera = [&](int win_w, int win_h) {
-        const float view_w = std::max(200.0f, static_cast<float>(win_w) - kSidebarWidth);
+        const float left_edge = play_mode ? 0.0f : kSidebarWidth;
+        const float view_w = std::max(200.0f, static_cast<float>(win_w) - left_edge);
         const float view_h = std::max(200.0f, static_cast<float>(win_h));
         if (map_tex.width > 0 && map_tex.height > 0) {
             const float zx = view_w / static_cast<float>(map_tex.width);
             const float zy = view_h / static_cast<float>(map_tex.height);
             zoom = std::clamp(std::min(zx, zy) * 0.95f, 0.25f, 4.0f);
-            cam_x = kSidebarWidth + (view_w - map_tex.width * zoom) * 0.5f;
+            cam_x = left_edge + (view_w - map_tex.width * zoom) * 0.5f;
             cam_y = (view_h - map_tex.height * zoom) * 0.5f;
         }
     };
@@ -726,6 +727,14 @@ int main(int argc, char** argv) {
     bool show_triggers = true;
     bool show_markers = false;
     bool show_mines = true;
+    // Saved Debugger overlay states when toggling into Play Mode
+    bool saved_dbg_grid = false;
+    bool saved_dbg_terrain = false;
+    bool saved_dbg_continent = false;
+    bool saved_dbg_labels = false;
+    bool saved_dbg_triggers = true;
+    bool saved_dbg_markers = false;
+    bool saved_dbg_mines = true;
     bool show_atlas = false;
     bool show_blueprints = false;
     bool show_sprite_viewer = false;
@@ -753,6 +762,7 @@ int main(int argc, char** argv) {
     float anim_time = 0.0f;
     int sim_speed_idx = 0; // 0=1.0x (30Hz DS Nominal), 1=1.33x (40Hz DS Gameplay), 2=2.0x (Red Brick Fast)
     constexpr float kSimSpeedMults[3] = {1.0f, 40.0f / 30.0f, 2.0f};
+    int move_style_idx = 0; // 0=Exact DS, 1=Grid-Snapped PC
     char filter_buf[128]{};
     char bp_filter_buf[128]{};
     char sv_filter_buf[128]{};
@@ -772,14 +782,64 @@ int main(int argc, char** argv) {
             if (e.role_cat == 0) { focus = &e; break; } // Prefer Hero
             if (!focus || (!e.is_building && focus->is_building)) focus = &e;
         }
+        const float left_edge = play_mode ? 0.0f : kSidebarWidth;
         if (focus) {
             zoom = 2.0f;
-            const float view_w = std::max(200.0f, static_cast<float>(w_px) - kSidebarWidth);
+            const float view_w = std::max(200.0f, static_cast<float>(w_px) - left_edge);
             const float view_h = std::max(200.0f, static_cast<float>(h_px));
-            cam_x = kSidebarWidth + view_w * 0.5f - focus->x * lb::kTilePixelWidth * zoom;
+            cam_x = left_edge + view_w * 0.5f - focus->x * lb::kTilePixelWidth * zoom;
             cam_y = view_h * 0.5f - focus->y * lb::kTilePixelHeight * zoom;
+        } else {
+            fit_camera(w_px, h_px);
         }
     };
+
+    auto set_play_mode = [&](bool enable, int w_px, int h_px) {
+        if (play_mode == enable) return;
+        play_mode = enable;
+        box_selecting = false;
+        if (enable) {
+            // Save Debugger overlay toggles and deactivate all debug overlays for clean gameplay
+            saved_dbg_grid = show_grid;
+            saved_dbg_terrain = show_terrain_overlay;
+            saved_dbg_continent = show_continent_overlay;
+            saved_dbg_labels = show_unit_labels;
+            saved_dbg_triggers = show_triggers;
+            saved_dbg_markers = show_markers;
+            saved_dbg_mines = show_mines;
+
+            show_grid = false;
+            show_terrain_overlay = false;
+            show_continent_overlay = false;
+            show_unit_labels = false;
+            show_triggers = false;
+            show_markers = false;
+            show_mines = false;
+
+            const bool need_rebuild = (!show_trees || !show_walls);
+            show_trees = true;
+            show_walls = true;
+            show_units = true;
+            show_items = true;
+            show_2d_sprites = true;
+            animate_sprites = true;
+            if (need_rebuild) rebuild_map_texture();
+            center_on_player_army(w_px, h_px);
+        } else {
+            // Restore previous Debugger overlay toggles
+            show_grid = saved_dbg_grid;
+            show_terrain_overlay = saved_dbg_terrain;
+            show_continent_overlay = saved_dbg_continent;
+            show_unit_labels = saved_dbg_labels;
+            show_triggers = saved_dbg_triggers;
+            show_markers = saved_dbg_markers;
+            show_mines = saved_dbg_mines;
+            fit_camera(w_px, h_px);
+        }
+    };
+
+    // Deferred OS window swap (-1 = none, 0 = open Debugger window, 1 = open Play Mode window)
+    int pending_window_mode = -1;
 
     bool running = true;
     uint64_t prev_ticks = SDL_GetPerformanceCounter();
@@ -788,6 +848,54 @@ int main(int argc, char** argv) {
     float last_swap_ms = 0.0f;
 
     while (running) {
+        // Perform clean OS window switch between frames:
+        // create the new mode window, migrate GL context + ImGui SDL2 backend, and close the old window!
+        if (pending_window_mode >= 0) {
+            const bool enable_play = (pending_window_mode == 1);
+            pending_window_mode = -1;
+            if (enable_play != play_mode) {
+                int cur_x = SDL_WINDOWPOS_CENTERED;
+                int cur_y = SDL_WINDOWPOS_CENTERED;
+                int cur_w = init_w;
+                int cur_h = init_h;
+                const Uint32 old_flags = SDL_GetWindowFlags(window);
+                const bool was_maximized = (old_flags & SDL_WINDOW_MAXIMIZED) != 0;
+                const bool was_fs = is_fullscreen;
+                if (!was_fs && !was_maximized) {
+                    SDL_GetWindowPosition(window, &cur_x, &cur_y);
+                    SDL_GetWindowSize(window, &cur_w, &cur_h);
+                }
+                Uint32 new_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+                if (was_fs) new_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+                else if (was_maximized) new_flags |= SDL_WINDOW_MAXIMIZED;
+
+                const std::string new_title = enable_play
+                    ? ("LEGO Battles - " + current_map.stem)
+                    : std::string("LEGO Battles PC Port - Debugger");
+
+                SDL_Window* new_win = SDL_CreateWindow(new_title.c_str(), cur_x, cur_y, cur_w, cur_h, new_flags);
+                if (new_win) {
+                    if (SDL_GL_MakeCurrent(new_win, gl_ctx) == 0) {
+                        ImGui_ImplSDL2_Shutdown();
+                        ImGui_ImplSDL2_InitForOpenGL(new_win, gl_ctx);
+                        SDL_Window* old_win = window;
+                        window = new_win;
+                        SDL_DestroyWindow(old_win);
+                        apply_sync_mode(sync_mode);
+                        SDL_RaiseWindow(window);
+                    } else {
+                        SDL_DestroyWindow(new_win);
+                        SDL_GL_MakeCurrent(window, gl_ctx);
+                        SDL_SetWindowTitle(window, new_title.c_str());
+                    }
+                }
+                int nw = cur_w, nh = cur_h;
+                SDL_GetWindowSize(window, &nw, &nh);
+                set_play_mode(enable_play, nw, nh);
+                prev_ticks = SDL_GetPerformanceCounter();
+            }
+        }
+
         const uint64_t frame_start = SDL_GetPerformanceCounter();
         const float dt = std::min(0.05f, static_cast<float>((frame_start - prev_ticks) / perf_freq));
         prev_ticks = frame_start;
@@ -799,7 +907,21 @@ int main(int argc, char** argv) {
         }
 
         SDL_Event ev;
+        const Uint32 active_win_id = SDL_GetWindowID(window);
         while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_WINDOWEVENT && ev.window.windowID != active_win_id) {
+                continue; // Ignore stale events from a just-closed mode window
+            }
+            // Intercept Tab before ImGui whenever not typing in a text filter box, so ImGui never
+            // hijacks Tab to focus-cycle sidebar widgets (like opening Zoom slider text input!).
+            if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) &&
+                ev.key.keysym.sym == SDLK_TAB && !ImGui::GetIO().WantTextInput) {
+                if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+                    pending_window_mode = play_mode ? 0 : 1;
+                }
+                continue;
+            }
+
             ImGui_ImplSDL2_ProcessEvent(&ev);
             if (ev.type == SDL_QUIT) {
                 running = false;
@@ -807,14 +929,6 @@ int main(int argc, char** argv) {
                 if (ev.key.keysym.sym == SDLK_F11 ||
                     (ev.key.keysym.sym == SDLK_RETURN && (ev.key.keysym.mod & KMOD_ALT))) {
                     toggle_fullscreen();
-                } else if (ev.key.keysym.sym == SDLK_TAB && !ImGui::GetIO().WantCaptureKeyboard) {
-                    play_mode = !play_mode;
-                    box_selecting = false;
-                    if (play_mode) {
-                        int cw = 1280, ch = 760;
-                        SDL_GetWindowSize(window, &cw, &ch);
-                        center_on_player_army(cw, ch);
-                    }
                 } else if (ev.key.keysym.sym == SDLK_ESCAPE) {
                     if (is_fullscreen) {
                         toggle_fullscreen();
@@ -933,17 +1047,18 @@ int main(int argc, char** argv) {
 
         const float cell_w = lb::kTilePixelWidth * zoom;
         const float cell_h = lb::kTilePixelHeight * zoom;
+        const float view_left = play_mode ? 0.0f : kSidebarWidth;
 
-        // Pre-baked 1-quad Layer 0 / Layer 2 debug overlays (zero per-tile CPU cost!)
-        if (show_terrain_overlay && terrain_tex.id != 0) {
+        // Pre-baked 1-quad Layer 0 / Layer 2 debug overlays (Debugger Mode only!)
+        if (!play_mode && show_terrain_overlay && terrain_tex.id != 0) {
             bg->AddImage(static_cast<ImTextureID>(terrain_tex.id), p0, p1);
         }
-        if (show_continent_overlay && continent_tex.id != 0) {
+        if (!play_mode && show_continent_overlay && continent_tex.id != 0) {
             bg->AddImage(static_cast<ImTextureID>(continent_tex.id), p0, p1);
         }
 
-        // Optional tile grid (24x16 cells, culled to visible screen area)
-        if (show_grid && zoom >= 0.5f) {
+        // Optional tile grid (24x16 cells, Debugger Mode only)
+        if (!play_mode && show_grid && zoom >= 0.5f) {
             const ImU32 grid_col = IM_COL32(255, 255, 255, 55);
             const float vis_y0 = std::max(0.0f, p0.y);
             const float vis_y1 = std::min(static_cast<float>(win_h), p1.y);
@@ -959,8 +1074,8 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Optional !TRIG Trigger Zones (viewport-culled)
-        if (show_triggers) {
+        // Optional !TRIG Trigger Zones (Debugger Mode only)
+        if (!play_mode && show_triggers) {
             for (const auto& tz : current_map.triggers) {
                 const float x0 = cam_x + std::min(tz.x0, tz.x1) * cell_w;
                 const float y0 = cam_y + std::min(tz.y0, tz.y1) * cell_h;
@@ -981,7 +1096,7 @@ int main(int argc, char** argv) {
             for (const auto& it : current_map.placed_items) {
                 const float cx = cam_x + (it.x + 0.5f) * cell_w;
                 const float cy = cam_y + (it.y + 0.5f) * cell_h;
-                if (cx + 24.0f * zoom < kSidebarWidth || cx - 24.0f * zoom > win_w ||
+                if (cx + 24.0f * zoom < view_left || cx - 24.0f * zoom > win_w ||
                     cy + 24.0f * zoom < 0.0f || cy - 24.0f * zoom > win_h) continue;
 
                 bool drew_item = false;
@@ -1052,7 +1167,7 @@ int main(int argc, char** argv) {
                 if (!e.alive || (e.is_bridge && show_walls)) continue;
                 const float cx = cam_x + e.x * cell_w;
                 const float cy = cam_y + e.y * cell_h;
-                if (cx + 150.0f * zoom < kSidebarWidth || cx - 150.0f * zoom > win_w ||
+                if (cx + 150.0f * zoom < view_left || cx - 150.0f * zoom > win_w ||
                     cy + 150.0f * zoom < 0.0f || cy - 150.0f * zoom > win_h) {
                     continue;
                 }
@@ -1142,7 +1257,7 @@ int main(int argc, char** argv) {
                 const auto& u = current_map.placed_units[idx];
                 const float cx = cam_x + (u.x + 0.5f) * cell_w;
                 const float cy = cam_y + (u.y + 0.5f) * cell_h;
-                if (cx + 150.0f * zoom < kSidebarWidth || cx - 150.0f * zoom > win_w ||
+                if (cx + 150.0f * zoom < view_left || cx - 150.0f * zoom > win_w ||
                     cy + 150.0f * zoom < 0.0f || cy - 150.0f * zoom > win_h) {
                     continue;
                 }
@@ -1202,8 +1317,8 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Optional !MARK and !MINE overlays (viewport-culled)
-        if (show_markers) {
+        // Optional !MARK and !MINE overlays (Debugger Mode only)
+        if (!play_mode && show_markers) {
             const float mr = std::max(4.0f, 4.0f * zoom);
             for (const auto& pt : current_map.markers) {
                 const float cx = cam_x + (pt.x + 0.5f) * cell_w;
@@ -1218,7 +1333,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        if (show_mines) {
+        if (!play_mode && show_mines) {
             const float r = std::max(5.0f, 5.5f * zoom);
             for (const auto& pt : current_map.mines) {
                 const float cx = cam_x + (pt.x + 0.5f) * cell_w;
@@ -1259,60 +1374,107 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Left Sidebar UI
-        ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(kSidebarWidth, static_cast<float>(win_h)), ImGuiCond_Always);
-        ImGui::Begin(play_mode ? "LEGO Battles — Play Mode###Sidebar" : "LEGO Battles Debugger###Sidebar", nullptr,
-                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse);
-
-        // Mode switcher: Play Mode (Milestone 4 RTS) vs Debugger Mode
+        // Separate UI per OS window mode:
+        // - Play Mode window: full-bleed RTS map + compact Top Bar & Bottom-Left Selection Card (no map switcher, no debugger!)
+        // - Debugger Mode window: full 336px Debugger sidebar with Overlays, Debug Tools, Inspector, and 122-map selector.
         if (play_mode) {
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+            ImGui::SetNextWindowSize(ImVec2(static_cast<float>(win_w), 40.0f), ImGuiCond_Always);
+            ImGui::SetNextWindowBgAlpha(0.84f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 7.0f));
+            ImGui::Begin("##PlayTopBar", nullptr,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                         ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings);
+
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.45f, 0.12f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.55f, 0.18f, 1.0f));
-            if (ImGui::Button("Debugger Mode [Tab]", ImVec2(-1.0f, 28.0f))) {
-                play_mode = false;
-                box_selecting = false;
+            if (ImGui::Button("Debugger [Tab]")) {
+                pending_window_mode = 0;
             }
             ImGui::PopStyleColor(2);
-            if (ImGui::Button("Reset Map")) {
+
+            ImGui::SameLine(0.0f, 14.0f);
+            ImGui::TextColored(ImVec4(0.95f, 0.90f, 0.45f, 1.0f), "Map: %s", current_map.stem.c_str());
+
+            ImGui::SameLine(0.0f, 14.0f);
+            if (ImGui::Button("Reset")) {
                 sim.reset_from_map(current_map, game_data);
                 center_on_player_army(win_w, win_h);
             }
-            ImGui::SameLine();
-            ImGui::Checkbox("Show A* Paths", &show_sim_paths);
-            const char* sim_speed_items[] = {"1.0x (30Hz DS Nominal)", "1.33x (40Hz DS Gameplay)", "2.0x (Red Brick Fast)"};
-            ImGui::SetNextItemWidth(200.0f);
-            ImGui::Combo("Speed", &sim_speed_idx, sim_speed_items, 3);
-            ImGui::TextDisabled("LMB: Select/Box | RMB: Move | MMB/WASD: Pan");
 
-            // Selected Squad HUD card
+            ImGui::SameLine(0.0f, 12.0f);
+            ImGui::Checkbox("Paths", &show_sim_paths);
+
+            ImGui::SameLine(0.0f, 14.0f);
+            const char* sim_speed_items[] = {"1.0x (30Hz)", "1.33x (40Hz DS)", "2.0x (Fast)"};
+            ImGui::SetNextItemWidth(135.0f);
+            ImGui::Combo("Speed", &sim_speed_idx, sim_speed_items, 3);
+
+            ImGui::SameLine(0.0f, 14.0f);
+            const char* move_style_items[] = {"Exact DS", "Grid-Snapped"};
+            ImGui::SetNextItemWidth(120.0f);
+            if (ImGui::Combo("Move", &move_style_idx, move_style_items, 2)) {
+                sim.set_movement_style(move_style_idx == 0 ? lb::MovementStyle::ExactDS
+                                                           : lb::MovementStyle::GridSnapped);
+            }
+
+            const float fps_x = std::max(ImGui::GetCursorPosX() + 12.0f, static_cast<float>(win_w) - 90.0f);
+            ImGui::SameLine(fps_x);
+            ImGui::TextDisabled("%.0f FPS", io.Framerate);
+
+            ImGui::End();
+            ImGui::PopStyleVar(2);
+
+            // Bottom-left RTS Selection / Controls HUD Card
             const size_t sel_n = sim.selected_count();
+            const float card_w = sel_n > 0 ? 320.0f : 490.0f;
+            const float card_h = sel_n > 0 ? 74.0f : 34.0f;
+            ImGui::SetNextWindowPos(ImVec2(12.0f, static_cast<float>(win_h) - card_h - 12.0f), ImGuiCond_Always);
+            ImGui::SetNextWindowSize(ImVec2(card_w, card_h), ImGuiCond_Always);
+            ImGui::SetNextWindowBgAlpha(0.84f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f);
+            ImGui::Begin("##PlayUnitCard", nullptr,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                         ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings);
             if (sel_n > 0) {
                 if (const lb::SimEntity* prim = sim.primary_selected()) {
-                    ImGui::Separator();
                     if (sel_n == 1) {
-                        ImGui::TextColored(ImVec4(0.95f, 0.90f, 0.35f, 1.0f), "Selected: %s", prim->display_label.c_str());
+                        ImGui::TextColored(ImVec4(0.95f, 0.90f, 0.35f, 1.0f), "%s", prim->display_label.c_str());
                     } else {
-                        ImGui::TextColored(ImVec4(0.95f, 0.90f, 0.35f, 1.0f), "Selected Squad: %zu (%s)",
+                        ImGui::TextColored(ImVec4(0.95f, 0.90f, 0.35f, 1.0f), "Squad (%zu) - %s",
                                            sel_n, prim->display_label.c_str());
                     }
                     const char* dom = (prim->domain == lb::MoveDomain::Air) ? "Air"
                                     : (prim->domain == lb::MoveDomain::Water) ? "Water" : "Land";
-                    ImGui::TextDisabled("HP: %d/%d | Speed: %.1f t/s | %s",
-                                        prim->hp, prim->max_hp, prim->move_speed, dom);
+                    const float hp_frac = prim->max_hp > 0 ? static_cast<float>(prim->hp) / static_cast<float>(prim->max_hp) : 1.0f;
+                    char hp_txt[48];
+                    std::snprintf(hp_txt, sizeof(hp_txt), "HP %d / %d", prim->hp, prim->max_hp);
+                    ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.18f, 0.78f, 0.28f, 1.0f));
+                    ImGui::ProgressBar(hp_frac, ImVec2(170.0f, 14.0f), hp_txt);
+                    ImGui::PopStyleColor();
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("%.1f t/s | %s", prim->move_speed, dom);
+                    ImGui::TextDisabled("RMB: Move | Esc: Deselect | MMB/WASD: Pan");
                 }
             } else {
-                ImGui::TextDisabled("Click or drag-box over Blue units to command.");
+                ImGui::TextDisabled("LMB: Select/Box | RMB: Move | MMB/WASD: Pan | Scroll: Zoom");
             }
+            ImGui::End();
+            ImGui::PopStyleVar();
         } else {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.58f, 0.26f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.72f, 0.34f, 1.0f));
-            if (ImGui::Button("Play Mode (RTS) [Tab]", ImVec2(-1.0f, 28.0f))) {
-                play_mode = true;
-                center_on_player_army(win_w, win_h);
-            }
-            ImGui::PopStyleColor(2);
+        // Left Sidebar UI (Debugger Mode window only)
+        ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(kSidebarWidth, static_cast<float>(win_h)), ImGuiCond_Always);
+        ImGui::Begin("LEGO Battles Debugger###Sidebar", nullptr,
+                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse);
+
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.58f, 0.26f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.72f, 0.34f, 1.0f));
+        if (ImGui::Button("Play Mode (RTS) [Tab]", ImVec2(-1.0f, 28.0f))) {
+            pending_window_mode = 1;
         }
+        ImGui::PopStyleColor(2);
         ImGui::Separator();
 
         ImGui::Text("ROM: %s (%s)", rom.title().c_str(), rom.game_code().c_str());
@@ -1336,7 +1498,7 @@ int main(int argc, char** argv) {
                             current_map.tree_count, current_map.placed_walls.size(), current_map.mines.size());
 
         ImGui::SetNextItemWidth(175.0f);
-        ImGui::SliderFloat("Zoom", &zoom, 0.25f, 8.0f, "%.2fx");
+        ImGui::SliderFloat("Zoom", &zoom, 0.25f, 8.0f, "%.2fx", ImGuiSliderFlags_NoInput);
         if (ImGui::Button("Fit Map")) fit_camera(win_w, win_h);
         ImGui::SameLine();
         if (ImGui::Button("1:1 Pixels")) {
@@ -1495,7 +1657,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Map selector list
+        // Map selector list (Debugger Mode only!)
         ImGui::Separator();
         ImGui::SetNextItemWidth(-1.0f);
         ImGui::InputTextWithHint("##filter", "Filter 122 maps (e.g. ck1, mp, pi)...", filter_buf, sizeof(filter_buf));
@@ -1511,9 +1673,10 @@ int main(int argc, char** argv) {
         }
         ImGui::EndChild();
         ImGui::End();
+        } // end Debugger Mode sidebar
 
-        // Optional floating Blueprints & Factions Browser window (cached filter + ImGuiListClipper!)
-        if (show_blueprints) {
+        // Optional floating Blueprints & Factions Browser window (Debugger Mode only)
+        if (!play_mode && show_blueprints) {
             ImGui::SetNextWindowSize(ImVec2(760, 520), ImGuiCond_FirstUseEver);
             if (ImGui::Begin("Blueprints & Factions Database", &show_blueprints)) {
                 ImGui::InputTextWithHint("##bpfilter", "Search entities or factions (e.g. Dragon, Pirate, KCM01)...",
@@ -1605,8 +1768,8 @@ int main(int argc, char** argv) {
             ImGui::End();
         }
 
-        // Optional floating Interactive 3D Model Viewer (all 39 Models/*.nsbmd)
-        if (show_model_viewer) {
+        // Optional floating Interactive 3D Model Viewer (Debugger Mode only)
+        if (!play_mode && show_model_viewer) {
             ImGui::SetNextWindowSize(ImVec2(840, 560), ImGuiCond_FirstUseEver);
             const ImGuiWindowFlags mv_win_flags = io.KeyCtrl ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoMove;
             if (ImGui::Begin("3D Model Viewer (Models/*.nsbmd)", &show_model_viewer, mv_win_flags)) {
@@ -1781,8 +1944,8 @@ int main(int argc, char** argv) {
             ImGui::End();
         }
 
-        // Optional floating Audio Jukebox window (98 STRM music tracks + 237 SWAV SFX!)
-        if (show_jukebox) {
+        // Optional floating Audio Jukebox window (Debugger Mode only)
+        if (!play_mode && show_jukebox) {
             ImGui::SetNextWindowSize(ImVec2(540, 480), ImGuiCond_FirstUseEver);
             if (ImGui::Begin("Audio Jukebox (Sound/sound_data.sdat)", &show_jukebox)) {
                 if (ImGui::BeginTabBar("AudioTabs")) {
@@ -1876,8 +2039,8 @@ int main(int argc, char** argv) {
             ImGui::End();
         }
 
-        // Optional floating Sprite Sheet Viewer (all 300+ Sprites/*.NCBR with team color switcher!)
-        if (show_sprite_viewer) {
+        // Optional floating Sprite Sheet Viewer (Debugger Mode only)
+        if (!play_mode && show_sprite_viewer) {
             ImGui::SetNextWindowSize(ImVec2(760, 520), ImGuiCond_FirstUseEver);
             if (ImGui::Begin("Sprite Sheet Viewer (Sprites/*.NCBR)", &show_sprite_viewer)) {
                 static const char* team_names[] = {"Red (Pal 0)", "Blue (Pal 2)", "Green (Pal 4)", "Gold (Pal 6)", "Purple (Pal 8)", "White (Pal 10)"};
@@ -1917,8 +2080,8 @@ int main(int argc, char** argv) {
             ImGui::End();
         }
 
-        // Optional floating Tileset Atlas window
-        if (show_atlas && atlas_tex.id != 0) {
+        // Optional floating Tileset Atlas window (Debugger Mode only)
+        if (!play_mode && show_atlas && atlas_tex.id != 0) {
             ImGui::SetNextWindowSize(ImVec2(320, 600), ImGuiCond_FirstUseEver);
             if (ImGui::Begin("Tileset Atlas (8x8 NCGR)", &show_atlas)) {
                 ImGui::Text("%s (%dx%d px, %u tiles)",
