@@ -44,6 +44,13 @@ struct MapPlacedItem {
     uint8_t collectible_id = 0;
 };
 
+struct MapPlacedWall {
+    uint8_t group_id = 0;
+    uint8_t x = 0;
+    uint8_t y = 0;
+    uint8_t player_slot = 0;
+};
+
 struct MapTriggerZone {
     uint8_t trigger_id = 0;
     uint8_t x0 = 0;
@@ -64,10 +71,13 @@ struct LoadedMap {
     uint8_t header_b9 = 0;
     uint8_t header_b10 = 0;
 
-    std::vector<uint8_t> terrain_layer;   // Layer 0: terrain type / height
-    std::vector<uint8_t> flags_layer;     // Layer 1: neighbor / passability bitmask
-    std::vector<uint8_t> continent_layer; // Layer 2: continent / region ID
-    std::vector<uint16_t> metatile_ids;   // Final tile ID per cell (<440 base, >=440 detail)
+    std::vector<uint8_t> terrain_layer;      // Layer 0: terrain type / height
+    std::vector<uint8_t> flags_layer;        // Layer 1: neighbor / passability bitmask
+    std::vector<uint8_t> continent_layer;    // Layer 2: continent / region ID
+    std::vector<uint8_t> tree_layer;         // RLE-decoded tree/crystal presence (0=none, 1=tree)
+    std::vector<uint16_t> metatile_ids;      // Base/detail ground tile ID per cell (<440 base, >=440 detail)
+    std::vector<uint16_t> tree_metatile_ids; // Auto-tiled tree metatile ID per cell (0xFFFF if none)
+    size_t tree_count = 0;
 
     std::vector<Metatile3x2> base_metatiles;
     std::vector<Metatile3x2> detail_metatiles;
@@ -76,9 +86,16 @@ struct LoadedMap {
 
     std::vector<MapPlacedUnit> placed_units; // Parsed from EVNT (units & buildings)
     std::vector<MapPlacedItem> placed_items; // Parsed from EVNT (collectibles/items)
+    std::vector<MapPlacedWall> placed_walls; // Parsed from EVNT (pre-placed LEGO walls)
     std::vector<MapTriggerZone> triggers;    // Parsed from !TRIG
     std::vector<MapPoint> markers;           // Parsed from !MARK
     std::vector<MapPoint> mines;             // Parsed from !MINE
+
+    // Wall tile composition tables loaded from ROM ARM9 (FUN_02034b44)
+    bool has_wall_tables = false;
+    std::array<std::array<uint8_t, 6>, 16> wall_odd_table{};
+    std::array<std::array<uint8_t, 6>, 16> wall_even_table{};
+    std::array<uint16_t, 4> wall_color_base{};
 
     // Look up the 6 NDS BG tile entries for a given cell's metatile ID.
     bool get_metatile(uint16_t metatile_id, Metatile3x2& out) const;
@@ -88,6 +105,9 @@ struct LoadedMap {
 bool load_map_from_rom(const NdsRom& rom, const std::string& map_nitro_path, LoadedMap& out, std::string* err = nullptr);
 
 // Renders the complete map into an RGBA8888 pixel buffer (width*24 by height*16).
-std::vector<uint8_t> render_map_rgba(const LoadedMap& map, int& out_w, int& out_h);
+// show_trees composites auto-tiled trees/crystals (FUN_020a3fc0/FUN_020a41e4);
+// show_walls composites auto-connected team-colored LEGO walls (FUN_0205dfe0/FUN_02034b44).
+std::vector<uint8_t> render_map_rgba(const LoadedMap& map, int& out_w, int& out_h,
+                                     bool show_trees = true, bool show_walls = true);
 
 } // namespace lb

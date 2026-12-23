@@ -169,4 +169,80 @@ std::vector<std::string> NdsRom::list_prefix(const std::string& prefix) const {
     return res;
 }
 
+bool NdsRom::read_arm9_decompressed(std::vector<uint8_t>& out, uint32_t& out_ram_base, std::string* err) const {
+    if (!arm9_decomp_cache_.empty()) {
+        out = arm9_decomp_cache_;
+        out_ram_base = arm9_ram_base_;
+        return true;
+    }
+
+    if (rom_data_.size() < 0x40) {
+        if (err) *err = "ROM data too small for ARM9 header";
+        return false;
+    }
+
+    const uint32_t arm9_off = read_u32(rom_data_.data() + 0x20);
+    const uint32_t arm9_ram = read_u32(rom_data_.data() + 0x28);
+    const uint32_t arm9_size = read_u32(rom_data_.data() + 0x2C);
+    if (arm9_size < 12 || static_cast<size_t>(arm9_off) + arm9_size > rom_data_.size()) {
+        if (err) *err = "Invalid ARM9 bounds in NDS header";
+        return false;
+    }
+
+    const uint8_t* comp = rom_data_.data() + arm9_off;
+    const uint32_t extra_size = read_u32(comp + arm9_size - 4);
+    const uint8_t hdr_size = comp[arm9_size - 5];
+    const uint32_t top_size = read_u32(comp + arm9_size - 8) & 0x00FFFFFFu;
+
+    // Validate Nitro BLZ backward-LZ77 footer
+    if (hdr_size >= 8 && hdr_size <= 16 && top_size <= arm9_size && extra_size > 0 && extra_size < 0x01000000u) {
+        std::vector<uint8_t> dec(static_cast<size_t>(arm9_size) + extra_size, 0);
+        std::memcpy(dec.data(), comp, arm9_size);
+
+        size_t src = arm9_size - hdr_size;
+        size_t dst = dec.size();
+        const size_t stop = arm9_size - top_size;
+
+        while (src > stop) {
+            const uint8_t flags = comp[--src];
+            for (int bit = 0; bit < 8; ++bit) {
+                if (src <= stop) break;
+                if ((flags & (0x80u >> bit)) == 0) {
+                    if (src == 0 || dst == 0) {
+                        if (err) *err = "ARM9 BLZ literal underflow";
+                        return false;
+                    }
+                    dec[--dst] = comp[--src];
+                } else {
+                    if (src < 2) {
+                        if (err) *err = "ARM9 BLZ backreference underflow";
+                        return false;
+                    }
+                    src -= 2;
+                    const uint16_t d = static_cast<uint16_t>(comp[src]) | (static_cast<uint16_t>(comp[src + 1]) << 8);
+                    const uint32_t length = ((d >> 12) & 0xFu) + 3u;
+                    const uint32_t disp = (d & 0x0FFFu) + 3u;
+                    for (uint32_t k = 0; k < length; ++k) {
+                        if (dst == 0 || dst + disp - 1 >= dec.size()) {
+                            if (err) *err = "ARM9 BLZ displacement out of bounds";
+                            return false;
+                        }
+                        --dst;
+                        dec[dst] = dec[dst + disp];
+                    }
+                }
+            }
+        }
+
+        arm9_decomp_cache_ = std::move(dec);
+    } else {
+        arm9_decomp_cache_.assign(comp, comp + arm9_size);
+    }
+
+    arm9_ram_base_ = arm9_ram;
+    out = arm9_decomp_cache_;
+    out_ram_base = arm9_ram_base_;
+    return true;
+}
+
 } // namespace lb

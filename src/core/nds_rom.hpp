@@ -29,6 +29,9 @@ public:
     // List all files whose normalized path starts with prefix (case-insensitive)
     std::vector<std::string> list_prefix(const std::string& prefix) const;
 
+    // Decompress and return the ARM9 binary directly from the loaded NDS ROM (Nitro BLZ).
+    bool read_arm9_decompressed(std::vector<uint8_t>& out, uint32_t& out_ram_base, std::string* err = nullptr) const;
+
 private:
     static std::string normalize_key(const std::string& path);
 
@@ -38,6 +41,8 @@ private:
     std::vector<uint8_t> rom_data_;
     std::vector<NitroFileEntry> files_;
     std::unordered_map<std::string, size_t> index_;
+    mutable std::vector<uint8_t> arm9_decomp_cache_;
+    mutable uint32_t arm9_ram_base_ = 0;
 };
 
 } // namespace lb

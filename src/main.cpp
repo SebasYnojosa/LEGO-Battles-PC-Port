@@ -156,7 +156,7 @@ int run_verify_all(const lb::NdsRom& rom) {
     const auto maps = rom.list_prefix("Maps/");
     int passed = 0;
     int failed = 0;
-    size_t total_units = 0, total_items = 0, total_trigs = 0;
+    size_t total_units = 0, total_items = 0, total_trigs = 0, total_trees = 0, total_walls = 0;
     for (const auto& mp : maps) {
         if (mp.size() < 4 || mp.compare(mp.size() - 4, 4, ".map") != 0) continue;
         lb::LoadedMap loaded;
@@ -176,6 +176,8 @@ int run_verify_all(const lb::NdsRom& rom) {
         total_units += loaded.placed_units.size();
         total_items += loaded.placed_items.size();
         total_trigs += loaded.triggers.size();
+        total_trees += loaded.tree_count;
+        total_walls += loaded.placed_walls.size();
         passed++;
     }
     std::cout << "Verified " << passed << " maps OK, " << failed << " failed (ROM: "
@@ -184,7 +186,8 @@ int run_verify_all(const lb::NdsRom& rom) {
               << game_data.entities.size() << " entities, "
               << game_data.factions.size() << " factions\n"
               << "Map objects: " << total_units << " units/bldgs, "
-              << total_items << " collectibles, " << total_trigs << " triggers\n";
+              << total_items << " collectibles, " << total_trigs << " triggers, "
+              << total_trees << " trees, " << total_walls << " walls\n";
 
     lb::SdatAudioEngine audio;
     std::string aerr;
@@ -413,6 +416,16 @@ int main(int argc, char** argv) {
         }
     };
 
+    bool show_trees = true;
+    bool show_walls = true;
+
+    auto rebuild_map_texture = [&]() {
+        if (current_map.width == 0 || current_map.height == 0) return;
+        int w = 0, h = 0;
+        auto rgba = lb::render_map_rgba(current_map, w, h, show_trees, show_walls);
+        map_tex.upload_rgba(w, h, rgba);
+    };
+
     auto select_map = [&](int idx) {
         if (idx < 0 || idx >= static_cast<int>(map_paths.size())) return;
         std::string load_err;
@@ -423,9 +436,7 @@ int main(int argc, char** argv) {
         }
         selected_map_idx = idx;
         current_map = std::move(next);
-        int w = 0, h = 0;
-        auto rgba = lb::render_map_rgba(current_map, w, h);
-        map_tex.upload_rgba(w, h, rgba);
+        rebuild_map_texture();
 
         // Pre-bake Layer 0 (Terrain) and Layer 2 (Continent) debug overlays as tiny 1-quad textures
         const size_t cells = static_cast<size_t>(current_map.width) * current_map.height;
@@ -827,8 +838,8 @@ int main(int argc, char** argv) {
         ImGui::Text("Tileset: %s", current_map.tileset_name.c_str());
         ImGui::Text("Units/Bldgs: %zu | Items: %zu | Trigs: %zu",
                     current_map.placed_units.size(), current_map.placed_items.size(), current_map.triggers.size());
-        ImGui::TextDisabled("Detail tiles: %zu | Marks: %zu | Mines: %zu",
-                            current_map.detail_metatiles.size(), current_map.markers.size(), current_map.mines.size());
+        ImGui::TextDisabled("Trees: %zu | Walls: %zu | Mines: %zu",
+                            current_map.tree_count, current_map.placed_walls.size(), current_map.mines.size());
 
         ImGui::Separator();
         ImGui::SliderFloat("Zoom", &zoom, 0.25f, 6.0f, "%.2fx");
@@ -840,6 +851,13 @@ int main(int argc, char** argv) {
             cam_y = 10.0f;
         }
 
+        if (ImGui::Checkbox("Trees / Crystals", &show_trees)) {
+            rebuild_map_texture();
+        }
+        ImGui::SameLine();
+        if (ImGui::Checkbox("Walls (EVNT)", &show_walls)) {
+            rebuild_map_texture();
+        }
         ImGui::Checkbox("Units & Buildings (EVNT)", &show_units);
         if (show_units) {
             ImGui::Indent(12.0f);
@@ -879,6 +897,16 @@ int main(int argc, char** argv) {
                         current_map.terrain_layer[idx],
                         current_map.flags_layer[idx],
                         current_map.continent_layer[idx]);
+            if (idx < current_map.tree_layer.size() && current_map.tree_layer[idx] != 0) {
+                ImGui::TextColored(ImVec4(0.45f, 0.92f, 0.45f, 1.0f), "Tree / Crystal (Auto-tile #%u)",
+                                   current_map.tree_metatile_ids[idx]);
+            }
+            for (const auto& w : current_map.placed_walls) {
+                if (w.x == hover_x && w.y == hover_y) {
+                    ImGui::TextColored(ImVec4(0.40f, 0.78f, 1.0f, 1.0f), "LEGO Wall (Slot %u, Grp %u)",
+                                       w.player_slot, w.group_id);
+                }
+            }
             for (size_t i = 0; i < current_map.placed_units.size(); ++i) {
                 const auto& u = current_map.placed_units[i];
                 if (u.x == hover_x && u.y == hover_y) {
