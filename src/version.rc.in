@@ -1,8 +1,8 @@
 #include <winres.h>
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
- PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+ FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,@PROJECT_VERSION_TWEAK@
+ PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,@PROJECT_VERSION_TWEAK@
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS VOS_NT_WINDOWS32
@@ -13,10 +13,10 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "FileDescription", "LEGO Battles Native PC Port"
-            VALUE "FileVersion", "@PROJECT_VERSION@.0"
-            VALUE "InternalName", "lego_battles_pc"
-            VALUE "OriginalFilename", "lego_battles_pc.exe"
+            VALUE "FileDescription", "LEGO Battles Native PC Port (Windows)"
+            VALUE "FileVersion", "@PROJECT_VERSION@"
+            VALUE "InternalName", "lego-battles-pc-windows"
+            VALUE "OriginalFilename", "lego-battles-pc-windows.exe"
             VALUE "ProductName", "LEGO Battles PC Port"
             VALUE "ProductVersion", "@PROJECT_VERSION@"
         END

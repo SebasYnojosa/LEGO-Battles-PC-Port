@@ -1,4 +1,4 @@
-# LEGO Battles — Port Nativo para PC (`v0.0.1`)
+# LEGO Battles — Port Nativo para PC (`v0.0.1.2`)
 
 Un port nativo para PC en C++20 guiado por descompilación de **LEGO Battles** (Nintendo DS, USA `C5SE`).
 
@@ -25,7 +25,7 @@ Todos los recursos del juego (mapas, tilesets, paletas, blueprints, sprites, mod
   - [x] Renderizador de sprites 2D y animaciones LEGO (`src/gfx/sprite_bank.*`): decodifica todas las hojas lineales de 4bpp `Sprites/*.NCBR` con las 6 paletas de equipo de `Sprites/KingFaction.NCLR`, renderizando minifiguras animadas ordenadas en Y, los 10 tipos de edificios y coleccionables animados (`CastleItems`/`PiratesItems`/`MarsItems.NCBR`: ladrillos rojos/azules/dorados, Minikits, cofres del tesoro y objetos de misión) directamente en los mapas + un **Visor de Hojas de Sprites** flotante
   - [x] Motor de audio SDAT nativo (`src/audio/sdat_audio.*`): decodifica y reproduce las **98 pistas de música `STRM`** (PCM8/PCM16/IMA-ADPCM planar) y **237 efectos de sonido `SWAV`** distribuidos en 8 bancos de ondas mediante mezclador SDL2 + una ventana de **Rockola de Audio (Audio Jukebox)**
   - [x] Motor nativo 3D `NSBMD` (`BMD0`/`MDL0`/`TEX0`/`SBC`) y animaciones esqueléticas `NSBCA` (`BCA0`/`JNT0`) + renderizador OpenGL FBO (`src/gfx/nsbmd.*`, `src/gfx/nsbca.*`, `src/gfx/model_renderer.*`): decodifica los **39 modelos 3D** (`6,151` triángulos, `39` texturas) y **39 animaciones esqueléticas** (clips `Idle`/`Move`/`Attack` desde ARM9 `0x02142864`) con recoloreado auténtico de los 6 equipos desde `KingFaction.NCLR`, un **Visor de Modelos 3D y Reproductor de Animaciones** interactivo, y unidades 3D isométricas animadas a escala 1:1 de DS en los mapas
-- [ ] **Hito 4 — Simulación RTS Nativa Jugable (`Battles::Sim`)** *(En progreso — `v0.0.1`)*
+- [ ] **Hito 4 — Simulación RTS Nativa Jugable (`Battles::Sim`)** *(En progreso — `v0.0.1.2`)*
   - [x] **Paso 4.1 — Modo Play en Ventana Independiente, Selección, Movimiento Exacto de DS y Colisiones** (`src/sim/rts_sim.*`): cambio limpio entre ventanas del sistema operativo **Play Mode (`Tab`)** y **Debugger** (sin herramientas ni overlays de depuración ni cambio de mapa en Play Mode), generación de entidades vivas desde `EVNT`, selección por clic y caja de arrastre con voces/SFX reales de SDAT (`SE_*_ONSELECT`), órdenes de movimiento con clic derecho, pathfinding A\* de 8 direcciones (`Land`/`Water`/`Air`, cruzando puentes LEGO y esquivando árboles/muros/acantilados), sistema exacto de colisión y reserva de celdas de DS (`OccupationGrid` + `WaitForObstacle` + `SidestepAvoidance` + `AlignToTileSeeker`), selector de modo de movimiento (`Exact DS` vs `Grid-Snapped`) y velocidad (`1.0x 30Hz` / `1.33x 40Hz DS` / `2.0x`), animaciones 2D exactas a `15 FPS` (6 fotogramas desde `Animations.abp`), animaciones 3D de 8 direcciones y barras de vida estilo DS
   - [ ] **Paso 4.2 — Combate, Proyectiles y Muerte** (`Projectiles.NCBR`, ataques cuerpo a cuerpo/distancia y destrucción)
   - [ ] **Paso 4.3 — Recursos, Tala de Árboles, Construcción y Entrenamiento** (recolección de ladrillos, edificios, producción y Niebla de Guerra)
@@ -35,7 +35,7 @@ Todos los recursos del juego (mapas, tilesets, paletas, blueprints, sprites, mod
 
 ## Cómo Funciona
 
-1. **Carga Directa desde la ROM**: Al iniciar, `lego_battles_pc.exe` localiza tu archivo `.nds` (o abre un selector de archivos de Windows), analiza las tablas FNT/FAT de Nintendo DS en memoria y lee los archivos de NitroFS bajo demanda sin necesidad de tener archivos extraídos en disco.
+1. **Carga Directa desde la ROM**: Al iniciar, `lego-battles-pc-windows.exe` localiza tu archivo `.nds` (o abre un selector de archivos de Windows), analiza las tablas FNT/FAT de Nintendo DS en memoria y lee los archivos de NitroFS bajo demanda sin necesidad de tener archivos extraídos en disco.
 2. **Descompresión `PMOC`**: Casi 2,200 recursos (`.ncgr`, `.ncbr`, `.map`, `.tbp`, `.ebp`, `.fbp`, `.abp`) están envueltos en el contenedor `PMOC` de Hellbent Games: una cabecera seguida de bloques de 4 KB comprimidos con Nintendo LZ11 estándar (`0x11`), o almacenados sin comprimir cuando el tamaño con signo de 32 bits del bloque es negativo.
 3. **Renderizado de Mapas y Metatiles**:
    - Cada archivo `.map` (`MAPTERR`) define una cuadrícula de `48×48`, `64×64` o `96×96` celdas con 3 capas de bytes (tipo de terreno, máscara de vecinos/pasabilidad, ID de continente), una **capa de árboles/cristales** codificada en RLE (pares `(saltar, cantidad)`), una cuadrícula de metatiles `u16` y secciones de objetos `EVNT`/`!TRIG`/`!MARK`/`!MINE` (incluidos **Muros LEGO** precolocados).
@@ -107,7 +107,7 @@ winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--wait
 
 ## Compilación y Ejecución
 
-Coloca tu copia legal de la ROM de **LEGO Battles** en la raíz del repositorio (está ignorada en `.gitignore`), o simplemente ejecuta `build\lego_battles_pc.exe` y elige tu archivo `.nds` desde el selector de archivos integrado de Windows (la ruta elegida se recuerda localmente en `rom_path.txt`).
+Coloca tu copia legal de la ROM de **LEGO Battles** en la raíz del repositorio (está ignorada en `.gitignore`), o simplemente ejecuta `build\lego-battles-pc-windows.exe` y elige tu archivo `.nds` desde el selector de archivos integrado de Windows (la ruta elegida se recuerda localmente en `rom_path.txt`).
 
 ### Primera Configuración y Compilación
 ```powershell
@@ -126,12 +126,12 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1 -BuildType Debug
 
 ### Ejecutar la Aplicación
 ```powershell
-.\build\lego_battles_pc.exe
+.\build\lego-battles-pc-windows.exe
 ```
 También puedes pasar una ruta personalizada a la ROM o ejecutar la prueba automática sin interfaz sobre todos los módulos y los 122 mapas:
 ```powershell
-.\build\lego_battles_pc.exe "ruta\a\tu\rom.nds"
-.\build\lego_battles_pc.exe --verify-all
+.\build\lego-battles-pc-windows.exe "ruta\a\tu\rom.nds"
+.\build\lego-battles-pc-windows.exe --verify-all
 ```
 
 ### Controles del Debugger y Manual Completo

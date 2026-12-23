@@ -21,7 +21,7 @@ if (-not $BuildOnly) {
 }
 
 if (-not $ConfigureOnly) {
-    Write-Host "Building lego_battles_pc..."
+    Write-Host "Building lego-battles-pc-windows..."
     cmd /c "`"$vcvars`" >nul && cmake --build build"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }

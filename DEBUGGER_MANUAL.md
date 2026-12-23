@@ -1,6 +1,6 @@
 # LEGO Battles Port para PC — Manual del Debugger
 
-El **LEGO Battles Debugger** (`lego_battles_pc.exe`) es una herramienta nativa en C++20 de inspección y desarrollo que lee todos los mapas, tilesets, blueprints, hojas de sprites 2D, modelos 3D, animaciones esqueléticas, pistas musicales y efectos de sonido **directamente desde tu ROM `.nds` de Nintendo DS** en tiempo de ejecución.
+El **LEGO Battles Debugger** (`lego-battles-pc-windows.exe`) es una herramienta nativa en C++20 de inspección y desarrollo que lee todos los mapas, tilesets, blueprints, hojas de sprites 2D, modelos 3D, animaciones esqueléticas, pistas musicales y efectos de sonido **directamente desde tu ROM `.nds` de Nintendo DS** en tiempo de ejecución.
 
 A partir del Hito 4, esta misma aplicación se mantendrá como el modo **Desarrollador / Debugger** activable junto al juego RTS jugable.
 
@@ -8,22 +8,22 @@ A partir del Hito 4, esta misma aplicación se mantendrá como el modo **Desarro
 
 ## 1. Cómo Iniciar el Debugger
 
-Desde la raíz del repositorio (o haciendo doble clic en `build\lego_battles_pc.exe` desde el Explorador de Windows):
+Desde la raíz del repositorio (o haciendo doble clic en `build\lego-battles-pc-windows.exe` desde el Explorador de Windows):
 
 ```powershell
 # Iniciar detectando la ROM automáticamente (o abrir el selector de archivos de Windows si no encuentra ninguna)
-.\build\lego_battles_pc.exe
+.\build\lego-battles-pc-windows.exe
 
 # Iniciar con una ruta específica a una ROM .nds
-.\build\lego_battles_pc.exe "C:\ruta\a\LEGO Battles.nds"
+.\build\lego-battles-pc-windows.exe "C:\ruta\a\LEGO Battles.nds"
 
 # Ejecutar la verificación completa sin interfaz gráfica (no abre ventana)
-.\build\lego_battles_pc.exe --verify-all
+.\build\lego-battles-pc-windows.exe --verify-all
 ```
 
 ### Detección Automática de ROM y Selector de Archivos
 Al iniciar sin indicar una ruta por línea de comandos, el Debugger busca tu ROM en este orden:
-1. La ruta guardada en `rom_path.txt` (ubicado junto a `lego_battles_pc.exe`, ignorado por git).
+1. La ruta guardada en `rom_path.txt` (ubicado junto a `lego-battles-pc-windows.exe`, ignorado por git).
 2. Cualquier archivo `.nds` en la carpeta actual, carpetas padre o en la carpeta del ejecutable.
 3. Si no encuentra ninguno, abre automáticamente un **Selector de Archivos de Windows** (`Select LEGO Battles Nintendo DS ROM (.nds)`). Al elegir una ROM válida de LEGO Battles, su ruta se guarda en `rom_path.txt` para que en futuros inicios se abra directamente sin volver a preguntar.
 
