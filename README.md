@@ -23,7 +23,8 @@ All game assets (maps, tilesets, palettes, blueprints, sprites, 3D models, audio
   - [x] Decoded `LOC/*.lng` (`3,064` localized strings), `BP/Entities.ebp` (`551` blueprints: `90` units, `92` buildings, `27` projectiles, `342` collectibles with HP, cost, build time, range, speed, projectile ID, and sprite/model paths), and `BP/Factions.fbp` (`130` factions, 64 B each) (`tools/dump_blueprints.py`)
   - [x] Native C++ loaders (`src/data/game_data.*`, `src/map/map_loader.*`) for `LOC`, `Entities.ebp`, `Factions.fbp`, and `.map` `EVNT`/`!TRIG` — renders **4,216 pre-placed units/buildings**, **4,607 collectibles**, and **154 trigger zones** across all 122 maps, plus an interactive **Blueprints & Factions DB** window
   - [x] 2D LEGO sprite & animation renderer (`src/gfx/sprite_bank.*`): decodes all 4bpp linear `Sprites/*.NCBR` sheets with `Sprites/KingFaction.NCLR` 6-color team palettes, rendering Y-sorted animated minifigs & all 10 building types directly on maps + a floating **Sprite Sheet Viewer**
-  - [ ] Decode 3D units (`Models/*.nsbmd` / `.nsbca`) and `Sound/sound_data.sdat` audio
+  - [x] Native SDAT audio engine (`src/audio/sdat_audio.*`): decodes & plays all **98 `STRM` music tracks** (planar PCM8/PCM16/IMA-ADPCM) and **237 `SWAV` sound effects** across 8 wave banks via SDL2 audio mixer + an **Audio Jukebox** window
+  - [ ] Decode & render 3D units (`Models/*.nsbmd` / `.nsbca`)
 - [ ] **Milestone 4 — Playable Native RTS Simulation (`Battles::Sim`)**
   - Pathfinding (`AstarPlotter`), unit commands, combat, economy, spells, and mission scripts
 
@@ -46,6 +47,8 @@ All game assets (maps, tilesets, palettes, blueprints, sprites, 3D models, audio
 lego-battles/
 ├── CMakeLists.txt           # C++20 build (auto-fetches SDL2 + Dear ImGui)
 ├── src/
+│   ├── audio/
+│   │   └── sdat_audio.hpp/.cpp # SDAT (STRM music & SWAR/SWAV IMA-ADPCM SFX) decoder & SDL2 mixer
 │   ├── core/
 │   │   ├── nds_rom.hpp/.cpp # NDS header & NitroFS reader
 │   │   └── pmoc.hpp/.cpp    # PMOC & Nintendo LZ11 decompressor
@@ -121,7 +124,7 @@ You can also pass a custom ROM path, or run the headless 122-map verification te
 ```
 
 ### Viewer Controls
-- **Sidebar**: Filter and select any of the 122 maps, toggle Units & Buildings (`EVNT`), **2D LEGO Sprites** & **Animate**, Collectibles (`EVNT`), Trigger Zones (`!TRIG`), Markers (`!MARK`), Mines (`!MINE`), Tile Grid (`24×16`), Layer 0 Terrain / Layer 2 Continent overlays, the **Tileset Atlas**, the **Blueprints DB** browser, and the **Sprite Sheet Viewer** (all `Sprites/*.NCBR` sheets with live Red/Blue/Green/Gold/Purple/White team palette switching).
+- **Sidebar**: Filter and select any of the 122 maps, toggle Units & Buildings (`EVNT`), **2D LEGO Sprites** & **Animate**, Collectibles (`EVNT`), Trigger Zones (`!TRIG`), Markers (`!MARK`), Mines (`!MINE`), Tile Grid (`24×16`), Layer 0 Terrain / Layer 2 Continent overlays, the **Tileset Atlas**, the **Blueprints DB** browser, the **Sprite Sheet Viewer**, and the **Audio Jukebox** (play all 98 music tracks & 237 SFX live).
 - **Pan**: Drag with any mouse button, or use **WASD / Arrow keys**.
 - **Zoom**: **Mouse wheel** (zooms toward cursor) or the sidebar Zoom slider / `Fit Map` / `1:1 Pixels`.
 - **Fullscreen**: **`F11`** or **`Alt+Enter`** (`Esc` exits fullscreen, or closes the app when windowed).

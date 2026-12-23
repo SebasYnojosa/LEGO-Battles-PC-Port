@@ -49,6 +49,7 @@ find_package(OpenGL REQUIRED)
 
 add_executable(lego_battles_pc
     src/main.cpp
+    src/audio/sdat_audio.cpp
     src/core/nds_rom.cpp
     src/core/pmoc.cpp
     src/data/game_data.cpp

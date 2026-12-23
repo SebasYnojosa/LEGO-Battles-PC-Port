@@ -1,3 +1,4 @@
+#include "audio/sdat_audio.hpp"
 #include "core/nds_rom.hpp"
 #include "data/game_data.hpp"
 #include "gfx/nitro_gfx.hpp"
@@ -181,7 +182,26 @@ int run_verify_all(const lb::NdsRom& rom) {
               << game_data.factions.size() << " factions\n"
               << "Map objects: " << total_units << " units/bldgs, "
               << total_items << " collectibles, " << total_trigs << " triggers\n";
-    return failed == 0 ? 0 : 1;
+
+    lb::SdatAudioEngine audio;
+    std::string aerr;
+    if (!audio.load_from_rom(rom, &aerr)) {
+        std::cerr << "[FAIL] SDAT: " << aerr << "\n";
+        return 1;
+    }
+    size_t strm_ok = 0, swav_ok = 0;
+    std::vector<int16_t> pcm;
+    for (size_t i = 0; i < audio.streams().size(); ++i) {
+        if (audio.decode_stream_pcm(i, pcm)) strm_ok++;
+    }
+    for (size_t b = 0; b < audio.wave_banks().size(); ++b) {
+        for (uint32_t s = 0; s < audio.wave_banks()[b].swav_count; ++s) {
+            if (audio.decode_swav_pcm(b, s, pcm)) swav_ok++;
+        }
+    }
+    std::cout << "Audio SDAT: " << strm_ok << "/" << audio.streams().size() << " music streams, "
+              << swav_ok << " SFX waveforms decoded OK\n";
+    return (failed == 0 && strm_ok == audio.streams().size()) ? 0 : 1;
 }
 
 } // namespace
@@ -232,9 +252,15 @@ int main(int argc, char** argv) {
     }
 
     SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0) {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER) != 0) {
         std::cerr << "SDL_Init error: " << SDL_GetError() << "\n";
         return 1;
+    }
+
+    lb::SdatAudioEngine audio_engine;
+    std::string audio_err;
+    if (!audio_engine.load_from_rom(rom, &audio_err) || !audio_engine.init_audio_device(&audio_err)) {
+        std::cerr << "Warning: Audio disabled (" << audio_err << ")\n";
     }
 
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
@@ -408,12 +434,18 @@ int main(int argc, char** argv) {
     bool show_atlas = false;
     bool show_blueprints = false;
     bool show_sprite_viewer = false;
+    bool show_jukebox = false;
     int sv_selected_idx = 0;
     int sv_team_idx = 1; // 0=Red, 1=Blue, 2=Green, 3=Gold, 4=Purple, 5=White
+    int jb_selected_bank = 0;
+    bool jb_loop_music = true;
+    int jb_music_vol = 70;
+    int jb_sfx_vol = 85;
     float anim_time = 0.0f;
     char filter_buf[128]{};
     char bp_filter_buf[128]{};
     char sv_filter_buf[128]{};
+    char jb_filter_buf[128]{};
     std::string cached_bp_filter = "\x01"; // Force initial filter population
     std::vector<size_t> filtered_entities;
     std::vector<size_t> filtered_factions;
@@ -723,6 +755,8 @@ int main(int argc, char** argv) {
         ImGui::SameLine();
         ImGui::Checkbox("Blueprints DB", &show_blueprints);
         ImGui::Checkbox("Sprite Sheet Viewer", &show_sprite_viewer);
+        ImGui::SameLine();
+        ImGui::Checkbox("Audio Jukebox", &show_jukebox);
 
         // Hover inspector
         ImGui::Separator();
@@ -869,6 +903,95 @@ int main(int argc, char** argv) {
             ImGui::End();
         }
 
+        // Optional floating Audio Jukebox window (98 STRM music tracks + 237 SWAV SFX!)
+        if (show_jukebox) {
+            ImGui::SetNextWindowSize(ImVec2(540, 480), ImGuiCond_FirstUseEver);
+            if (ImGui::Begin("Audio Jukebox (Sound/sound_data.sdat)", &show_jukebox)) {
+                if (ImGui::BeginTabBar("AudioTabs")) {
+                    if (ImGui::BeginTabItem("Music Tracks (98)")) {
+                        const int cur_idx = audio_engine.current_stream_index();
+                        if (cur_idx >= 0 && cur_idx < static_cast<int>(audio_engine.streams().size())) {
+                            const auto& cur = audio_engine.streams()[static_cast<size_t>(cur_idx)];
+                            const float pos_s = audio_engine.music_progress_sec();
+                            const float dur_s = std::max(0.01f, audio_engine.music_duration_sec());
+                            ImGui::Text("Playing: %s", cur.name.c_str());
+                            char overlay[64];
+                            std::snprintf(overlay, sizeof(overlay), "%02d:%02d / %02d:%02d",
+                                          static_cast<int>(pos_s) / 60, static_cast<int>(pos_s) % 60,
+                                          static_cast<int>(dur_s) / 60, static_cast<int>(dur_s) % 60);
+                            ImGui::ProgressBar(std::clamp(pos_s / dur_s, 0.0f, 1.0f), ImVec2(-1.0f, 0.0f), overlay);
+                        } else {
+                            ImGui::TextDisabled("No music playing — click any track below to play");
+                        }
+
+                        if (ImGui::Button("Stop Music")) audio_engine.stop_music();
+                        ImGui::SameLine();
+                        if (ImGui::Checkbox("Loop", &jb_loop_music)) audio_engine.set_music_loop(jb_loop_music);
+                        ImGui::SameLine();
+                        ImGui::SetNextItemWidth(160.0f);
+                        if (ImGui::SliderInt("Vol", &jb_music_vol, 0, 100, "%d%%")) {
+                            audio_engine.set_music_volume(static_cast<float>(jb_music_vol) / 100.0f);
+                        }
+
+                        ImGui::InputTextWithHint("##jbfilter", "Filter tracks (e.g. KING, PIRATE, MARS, BATTLE)...",
+                                                 jb_filter_buf, sizeof(jb_filter_buf));
+                        if (ImGui::BeginChild("StrmList", ImVec2(0, 0), true)) {
+                            const auto& strms = audio_engine.streams();
+                            for (size_t i = 0; i < strms.size(); ++i) {
+                                if (!contains_ci(strms[i].name, jb_filter_buf)) continue;
+                                char row_lbl[128];
+                                std::snprintf(row_lbl, sizeof(row_lbl), "[%02zu] %s  (%.1fs, %uHz)",
+                                              i, strms[i].name.c_str(), strms[i].duration_sec, strms[i].sample_rate);
+                                if (ImGui::Selectable(row_lbl, static_cast<int>(i) == cur_idx)) {
+                                    audio_engine.play_stream(i, jb_loop_music);
+                                }
+                            }
+                        }
+                        ImGui::EndChild();
+                        ImGui::EndTabItem();
+                    }
+
+                    if (ImGui::BeginTabItem("SFX Banks (237)")) {
+                        ImGui::SetNextItemWidth(160.0f);
+                        if (ImGui::SliderInt("SFX Vol", &jb_sfx_vol, 0, 100, "%d%%")) {
+                            audio_engine.set_sfx_volume(static_cast<float>(jb_sfx_vol) / 100.0f);
+                        }
+                        const auto& banks = audio_engine.wave_banks();
+                        if (!banks.empty()) {
+                            jb_selected_bank = std::clamp(jb_selected_bank, 0, static_cast<int>(banks.size()) - 1);
+                            if (ImGui::BeginCombo("Wave Bank", banks[static_cast<size_t>(jb_selected_bank)].name.c_str())) {
+                                for (int b = 0; b < static_cast<int>(banks.size()); ++b) {
+                                    char blbl[96];
+                                    std::snprintf(blbl, sizeof(blbl), "%s (%u SFX)",
+                                                  banks[static_cast<size_t>(b)].name.c_str(),
+                                                  banks[static_cast<size_t>(b)].swav_count);
+                                    if (ImGui::Selectable(blbl, b == jb_selected_bank)) jb_selected_bank = b;
+                                }
+                                ImGui::EndCombo();
+                            }
+                            ImGui::Separator();
+                            if (ImGui::BeginChild("SfxGrid", ImVec2(0, 0), true)) {
+                                const uint32_t count = banks[static_cast<size_t>(jb_selected_bank)].swav_count;
+                                const int cols = 5;
+                                for (uint32_t s = 0; s < count; ++s) {
+                                    if (s % cols != 0) ImGui::SameLine();
+                                    char btn[32];
+                                    std::snprintf(btn, sizeof(btn), "SFX #%02u", s);
+                                    if (ImGui::Button(btn, ImVec2(88.0f, 28.0f))) {
+                                        audio_engine.play_sfx(static_cast<size_t>(jb_selected_bank), s);
+                                    }
+                                }
+                            }
+                            ImGui::EndChild();
+                        }
+                        ImGui::EndTabItem();
+                    }
+                    ImGui::EndTabBar();
+                }
+            }
+            ImGui::End();
+        }
+
         // Optional floating Sprite Sheet Viewer (all 300+ Sprites/*.NCBR with team color switcher!)
         if (show_sprite_viewer) {
             ImGui::SetNextWindowSize(ImVec2(760, 520), ImGuiCond_FirstUseEver);
@@ -946,6 +1069,7 @@ int main(int argc, char** argv) {
         last_swap_ms = static_cast<float>((post_swap - pre_swap) * 1000.0 / perf_freq);
     }
 
+    audio_engine.shutdown_audio_device();
     sprite_bank.clear_textures();
     map_tex.destroy();
     terrain_tex.destroy();
