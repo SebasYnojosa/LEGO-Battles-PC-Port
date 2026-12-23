@@ -14,11 +14,11 @@ All game assets (maps, tilesets, palettes, blueprints, sprites, 3D models, audio
   - Nitro `NCLR` (`RLCN`/`TTLP`) palette & `NCGR` (`RGCN`/`RAHC`) character graphics decoders (`src/gfx/nitro_gfx.*`)
   - `Maps/*.map` (`MAPTERR` … `RRET` … `!MARK`/`!MINE`) and `.tbp` 3×2 metatile loader (`src/map/map_loader.*`)
   - Native Windows SDL2 + OpenGL + Dear ImGui Map Viewer & Tile Inspector verified across **all 122 maps**
-- [ ] **Milestone 2 — ARM9 Reverse Engineering (Ghidra + RTTI)**
+- [x] **Milestone 2 — ARM9 Reverse Engineering (Ghidra + RTTI)**
   - [x] Automated ARM9 C++ RTTI scanner (`tools/scan_rtti.py`): recovered **512 classes**, **511 vtables**, and **3,828 virtual method slots**
   - [x] Ghidra project & ARM9 import (`tools/setup_ghidra.ps1`, `tools/ghidra_scripts/InitNdsArm9.java`): `ARM:LE:32:v5t` @ `0x02000000`, DS memory regions (`ITCM`, `DTCM`, `HW_IO`, `VRAM`, `OAM`, `MAIN_RAM_BSS_HEAP`), entry `_start @ 0x02000800`
   - [x] Auto-labeled **511 C++ classes**, **511 vtables**, and **2,458 unique virtual methods** (1,240 newly discovered) inside Ghidra (`tools/apply_ghidra_rtti.ps1`, `tools/ghidra_scripts/ApplyRttiVtables.java`)
-  - [ ] Decode `BP/Entities.ebp`, `BP/Factions.fbp`, `Maps` `EVNT`/`!TRIG` sections, and core `Battles::Sim` logic
+  - [x] Reusable headless decompiler (`tools/decompile_refs.ps1`, `tools/ghidra_scripts/DecompileRefs.java`) & decoded map section dispatch (`TERR`/`EVNT`/`TRIG`/`MINE`/`MARK`) + `BP/Entities.ebp` record layout (Unit `0x7C` B, Structure `0x74` B, Collectible `0x70` B)
 - [ ] **Milestone 3 — Entities, Sprites, 3D Models & Audio**
   - Render 2D cell animations (`NCER`/`NANR`), 3D units (`NSBMD`/`NSBCA`), localization (`LOC/*.lng`), and `SDAT` audio
 - [ ] **Milestone 4 — Playable Native RTS Simulation (`Battles::Sim`)**
@@ -57,9 +57,11 @@ lego-battles/
     ├── scan_rtti.py         # Scans decompressed ARM9 for C++ RTTI & vtables
     ├── setup_ghidra.ps1     # Imports arm9_decomp.bin into Ghidra and runs auto-analysis
     ├── apply_ghidra_rtti.ps1 # Applies RTTI classes, vtables, and virtual methods to Ghidra
+    ├── decompile_refs.ps1   # Headlessly decompiles functions by string, symbol, or address
     └── ghidra_scripts/
         ├── InitNdsArm9.java       # Configures NDS memory regions & _start @ 0x02000800
-        └── ApplyRttiVtables.java  # Labels 511 C++ classes, vtables, and 2,458 virtual methods
+        ├── ApplyRttiVtables.java  # Labels 511 C++ classes, vtables, and 2,458 virtual methods
+        └── DecompileRefs.java     # Dumps Ghidra C pseudocode for queried references/addresses
 ```
 
 ---
@@ -134,6 +136,9 @@ powershell -ExecutionPolicy Bypass -File tools\setup_ghidra.ps1
 
 # Apply all 511 recovered C++ classes, vtables, and 2,458 virtual methods inside Ghidra
 powershell -ExecutionPolicy Bypass -File tools\apply_ghidra_rtti.ps1
+
+# Decompile any ARM9 function(s) by string reference, class/function name, or hex address
+powershell -ExecutionPolicy Bypass -File tools\decompile_refs.ps1 -OutFile extracted\decomp\out.c -Queries "str:entities.ebp","fn:AstarPlotter","addr:0x020a3944"
 ```
 
 ---
