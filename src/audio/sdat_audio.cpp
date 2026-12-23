@@ -123,6 +123,7 @@ SdatAudioEngine::~SdatAudioEngine() {
 bool SdatAudioEngine::load_from_rom(const NdsRom& rom, std::string* err) {
     streams_.clear();
     wave_banks_.clear();
+    named_sfx_.clear();
     if (!rom.read_file("Sound/sound_data.sdat", sdat_data_, err)) {
         return false;
     }
@@ -203,7 +204,185 @@ bool SdatAudioEngine::load_from_rom(const NdsRom& rom, std::string* err) {
                 if (soff != 0) wb.name = read_cstr(sdat_data_, symb_off + soff);
             }
             if (wb.name.empty()) wb.name = "WAVEARC_" + std::to_string(i);
+            wb.swav_names.resize(wb.swav_count);
             wave_banks_.push_back(std::move(wb));
+        }
+    }
+
+    // 3. Resolve SEQARC (SSAR) + BANK (SBNK) symbol names onto each SWAV waveform
+    if (symb_sz > 0 && !wave_banks_.empty()) {
+        struct BankInfo {
+            uint16_t swars[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+            std::vector<std::vector<std::pair<uint16_t, uint16_t>>> inst_swavs; // (swar_slot, swav_id)
+        };
+        std::vector<BankInfo> banks;
+        const uint32_t bk_info_rel = read_u32(sdat_data_.data() + info_off + 8 + 2 * 4);
+        if (bk_info_rel != 0) {
+            const size_t base = static_cast<size_t>(info_off) + bk_info_rel;
+            const uint32_t bk_cnt = read_u32(sdat_data_.data() + base);
+            banks.resize(bk_cnt);
+            for (uint32_t b = 0; b < bk_cnt; ++b) {
+                const uint32_t eoff = read_u32(sdat_data_.data() + base + 4 + b * 4);
+                if (eoff == 0 || info_off + eoff + 12 > sdat_data_.size()) continue;
+                const uint16_t fid = read_u16(sdat_data_.data() + info_off + eoff);
+                for (int s = 0; s < 4; ++s) {
+                    banks[b].swars[s] = read_u16(sdat_data_.data() + info_off + eoff + 4 + s * 2);
+                }
+                uint32_t foff = 0, fsz = 0;
+                if (!get_fat(fid, foff, fsz) || fsz < 0x3C) continue;
+                const uint32_t n_inst = read_u32(sdat_data_.data() + foff + 0x38);
+                if (0x3C + static_cast<size_t>(n_inst) * 4 > fsz) continue;
+                banks[b].inst_swavs.resize(n_inst);
+                for (uint32_t ii = 0; ii < n_inst; ++ii) {
+                    const uint8_t itype = sdat_data_[foff + 0x3C + ii * 4];
+                    const uint16_t ioff = read_u16(sdat_data_.data() + foff + 0x3C + ii * 4 + 1);
+                    if (itype == 1 && static_cast<size_t>(ioff) + 4 <= fsz) {
+                        const uint16_t swav_id = read_u16(sdat_data_.data() + foff + ioff);
+                        const uint16_t swar_slot = read_u16(sdat_data_.data() + foff + ioff + 2);
+                        banks[b].inst_swavs[ii].push_back({swar_slot, swav_id});
+                    } else if (itype == 16 && static_cast<size_t>(ioff) + 2 <= fsz) {
+                        const uint8_t lo = sdat_data_[foff + ioff];
+                        const uint8_t hi = sdat_data_[foff + ioff + 1];
+                        for (uint32_t n = 0; lo <= hi && n <= static_cast<uint32_t>(hi - lo); ++n) {
+                            const size_t rec = static_cast<size_t>(ioff) + 2 + n * 12;
+                            if (rec + 6 > fsz) break;
+                            if (sdat_data_[foff + rec] == 1) {
+                                banks[b].inst_swavs[ii].push_back({
+                                    read_u16(sdat_data_.data() + foff + rec + 4),
+                                    read_u16(sdat_data_.data() + foff + rec + 2)});
+                            }
+                        }
+                    } else if (itype == 17 && static_cast<size_t>(ioff) + 8 <= fsz) {
+                        size_t n_reg = 0;
+                        for (int r = 0; r < 8; ++r) {
+                            if (sdat_data_[foff + ioff + r] != 0) n_reg++;
+                        }
+                        for (size_t n = 0; n < n_reg; ++n) {
+                            const size_t rec = static_cast<size_t>(ioff) + 8 + n * 12;
+                            if (rec + 6 > fsz) break;
+                            if (sdat_data_[foff + rec] == 1) {
+                                banks[b].inst_swavs[ii].push_back({
+                                    read_u16(sdat_data_.data() + foff + rec + 4),
+                                    read_u16(sdat_data_.data() + foff + rec + 2)});
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Map wavearc index -> wave_banks_ vector index
+        std::unordered_map<uint32_t, size_t> wa_to_vec;
+        for (size_t i = 0; i < wave_banks_.size(); ++i) {
+            wa_to_vec[wave_banks_[i].index] = i;
+        }
+        std::vector<std::vector<std::vector<std::string>>> collected(wave_banks_.size());
+        for (size_t i = 0; i < wave_banks_.size(); ++i) {
+            collected[i].resize(wave_banks_[i].swav_count);
+        }
+
+        const uint32_t sa_info_rel = read_u32(sdat_data_.data() + info_off + 8 + 1 * 4);
+        const uint32_t sa_symb_rel = read_u32(sdat_data_.data() + symb_off + 8 + 1 * 4);
+        if (sa_info_rel != 0 && sa_symb_rel != 0) {
+            const size_t info_base = static_cast<size_t>(info_off) + sa_info_rel;
+            const size_t symb_base = static_cast<size_t>(symb_off) + sa_symb_rel;
+            const uint32_t info_cnt = read_u32(sdat_data_.data() + info_base);
+            const uint32_t symb_cnt = read_u32(sdat_data_.data() + symb_base);
+            const uint32_t sa_cnt = std::min(info_cnt, symb_cnt);
+
+            for (uint32_t k = 0; k < sa_cnt; ++k) {
+                const uint32_t eoff = read_u32(sdat_data_.data() + info_base + 4 + k * 4);
+                if (eoff == 0 || info_off + eoff + 2 > sdat_data_.size()) continue;
+                const uint16_t fid = read_u16(sdat_data_.data() + info_off + eoff);
+                uint32_t foff = 0, fsz = 0;
+                if (!get_fat(fid, foff, fsz) || fsz < 0x20) continue;
+
+                const uint32_t sub_symb_rel = read_u32(sdat_data_.data() + symb_base + 4 + k * 8 + 4);
+                const uint32_t sub_symb_cnt = (sub_symb_rel != 0 && symb_off + sub_symb_rel + 4 <= sdat_data_.size())
+                                                  ? read_u32(sdat_data_.data() + symb_off + sub_symb_rel)
+                                                  : 0;
+
+                const uint32_t data_base = read_u32(sdat_data_.data() + foff + 0x18);
+                const uint32_t n_sub = read_u32(sdat_data_.data() + foff + 0x1C);
+                for (uint32_t si = 0; si < n_sub; ++si) {
+                    const size_t ent = 0x20 + static_cast<size_t>(si) * 12;
+                    if (ent + 6 > fsz) break;
+                    const uint32_t seq_off = read_u32(sdat_data_.data() + foff + ent);
+                    const uint16_t bank_id = read_u16(sdat_data_.data() + foff + ent + 4);
+                    if (seq_off == 0xFFFFFFFFu || bank_id >= banks.size()) continue;
+
+                    const size_t seq_pos = static_cast<size_t>(data_base) + seq_off;
+                    if (seq_pos >= fsz || sdat_data_[foff + seq_pos] == 0xFFu) continue; // Empty/silent SE slot
+
+                    std::string se_name;
+                    if (sub_symb_rel != 0 && si < sub_symb_cnt) {
+                        const uint32_t soff = read_u32(sdat_data_.data() + symb_off + sub_symb_rel + 4 + si * 4);
+                        if (soff != 0) se_name = read_cstr(sdat_data_, symb_off + soff);
+                    }
+                    if (se_name.empty()) continue;
+
+                    // Decode initial SSEQ program change (0x81 <vlq>) before first note/end
+                    uint32_t prog = 0;
+                    size_t p = seq_pos;
+                    const size_t end = std::min(static_cast<size_t>(fsz), seq_pos + 64);
+                    while (p < end) {
+                        const uint8_t op = sdat_data_[foff + p++];
+                        if (op == 0xFFu || op < 0x80u) break;
+                        if (op == 0x80u || op == 0x81u) {
+                            uint32_t v = 0;
+                            while (p < end) {
+                                const uint8_t b = sdat_data_[foff + p++];
+                                v = (v << 7) | (b & 0x7Fu);
+                                if ((b & 0x80u) == 0) break;
+                            }
+                            if (op == 0x81u) prog = v;
+                        } else if (op >= 0xC0u && op <= 0xD6u) {
+                            p += 1;
+                        } else if (op == 0xE0u || op == 0xE1u || op == 0xE3u || op == 0xFEu) {
+                            p += 2;
+                        } else if (op == 0x94u || op == 0x95u) {
+                            p += 3;
+                        } else if (op == 0x93u) {
+                            p += 4;
+                        } else {
+                            break;
+                        }
+                    }
+
+                    const auto& bk = banks[bank_id];
+                    if (prog >= bk.inst_swavs.size()) continue;
+                    for (const auto& [swar_slot, swav_id] : bk.inst_swavs[prog]) {
+                        if (swar_slot >= 4) continue;
+                        const uint16_t wa_id = bk.swars[swar_slot];
+                        auto it = wa_to_vec.find(wa_id);
+                        if (it == wa_to_vec.end()) continue;
+                        const size_t b_vec = it->second;
+                        if (swav_id >= wave_banks_[b_vec].swav_count) continue;
+
+                        named_sfx_.emplace(se_name, std::make_pair(b_vec, static_cast<uint32_t>(swav_id)));
+                        auto& list = collected[b_vec][swav_id];
+                        if (std::find(list.begin(), list.end(), se_name) == list.end()) {
+                            list.push_back(se_name);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Format readable label for each SWAV in each wave bank
+        for (size_t bi = 0; bi < wave_banks_.size(); ++bi) {
+            for (uint32_t sw = 0; sw < wave_banks_[bi].swav_count; ++sw) {
+                const auto& list = collected[bi][sw];
+                if (list.empty()) {
+                    wave_banks_[bi].swav_names[sw] = "(unreferenced)";
+                } else if (list.size() == 1) {
+                    wave_banks_[bi].swav_names[sw] = list[0];
+                } else if (list.size() == 2) {
+                    wave_banks_[bi].swav_names[sw] = list[0] + " / " + list[1];
+                } else {
+                    wave_banks_[bi].swav_names[sw] = list[0] + " (+" + std::to_string(list.size() - 1) + " more)";
+                }
+            }
         }
     }
 
@@ -341,6 +520,12 @@ bool SdatAudioEngine::play_sfx(size_t bank_idx, uint32_t swav_idx) {
     return true;
 }
 
+bool SdatAudioEngine::play_sfx_by_name(const std::string& se_name) {
+    auto it = named_sfx_.find(se_name);
+    if (it == named_sfx_.end()) return false;
+    return play_sfx(it->second.first, it->second.second);
+}
+
 void SdatAudioEngine::set_music_volume(float v) {
     std::lock_guard<std::mutex> lock(mix_mutex_);
     music_vol_ = std::clamp(v, 0.0f, 1.0f);
@@ -359,6 +544,16 @@ void SdatAudioEngine::set_music_loop(bool loop) {
 bool SdatAudioEngine::is_music_playing() const {
     std::lock_guard<std::mutex> lock(mix_mutex_);
     return !music_.pcm.empty() && current_stream_idx_ >= 0;
+}
+
+bool SdatAudioEngine::is_sfx_playing() const {
+    std::lock_guard<std::mutex> lock(mix_mutex_);
+    return !sfx_voices_.empty();
+}
+
+bool SdatAudioEngine::is_any_audio_playing() const {
+    std::lock_guard<std::mutex> lock(mix_mutex_);
+    return (!music_.pcm.empty() && current_stream_idx_ >= 0) || !sfx_voices_.empty();
 }
 
 int SdatAudioEngine::current_stream_index() const {

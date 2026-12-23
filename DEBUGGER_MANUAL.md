@@ -67,7 +67,7 @@ El área principal a la derecha dibuja el mapa seleccionado con píxeles nítido
 ### 3.2 Información del Mapa y Botones de Cámara
 - **Map**: Nombre interno del mapa (ej. `ck1_1`), tamaño en celdas (`48×48`, `64×64` o `96×96`) y tileset activo (`KingTileset`, `PirateTileset` o `MarsTileset`).
 - **Contadores**: Total de unidades/edificios `EVNT`, coleccionables, zonas `!TRIG`, árboles/cristales, muros precolocados y puntos de mina `!MINE`.
-- **Zoom**: Deslizador de ajuste fino (`0.25x`–`6.0x`).
+- **Zoom**: Deslizador de ajuste fino (`0.25x`–`8.0x`).
 - **Fit Map**: Centra y ajusta todo el mapa dentro de la ventana.
 - **1:1 Pixels**: Restaura el zoom a escala nativa `1.0x` de Nintendo DS.
 
@@ -143,7 +143,7 @@ Permite inspeccionar las **346** hojas de sprites 2D (`Sprites/*.NCBR`) de la RO
 ### 7.4 Rockola de Audio (`Audio Jukebox`)
 Reproductor nativo completo de `Sound/sound_data.sdat`:
 - **Pestaña `Music Tracks (98)`**: Haz clic en cualquier pista para reproducirla al instante, ver la barra de progreso (`MM:SS`), activar/desactivar **Loop**, ajustar el volumen **Vol** (`0%`–`100%`), detener la música o filtrar por nombre (`KING`, `PIRATE`, `MARS`, `BATTLE`, `VICTORY`, etc.).
-- **Pestaña `SFX Banks (237)`**: Elige cualquiera de los 8 bancos `SWAR` y pulsa cualquier botón `SFX #` para escuchar efectos de sonido (se mezclan simultáneamente sobre la música) con control independiente **SFX Vol**.
+- **Pestaña `SFX Banks (237)`**: Elige cualquiera de los 8 bancos `SWAR`, filtra por nombre (`KING`, `SPELL`, `CLICK`, `MINIKIT`, etc.) y haz clic en cualquier efecto de la lista (etiquetados con sus nombres oficiales `SE_*` extraídos de `SEQARC`/`SBNK`) para escucharlo sobre la música, con control independiente **SFX Vol**.
 
 ### 7.5 Visor de Modelos 3D y Reproductor de Animaciones (`3D Model Viewer`)
 Visor OpenGL 3D interactivo para los **39** modelos `.nsbmd` y sus animaciones esqueléticas `.nsbca` (los modelos reales de `Models/*.nsbmd` aparecen primero; las copias sobrantes de desarrollo en la raíz aparecen al final):

@@ -746,6 +746,7 @@ int main(int argc, char** argv) {
     char bp_filter_buf[128]{};
     char sv_filter_buf[128]{};
     char jb_filter_buf[128]{};
+    char jb_sfx_filter_buf[128]{};
     char mv_filter_buf[128]{};
     std::string cached_bp_filter = "\x01"; // Force initial filter population
     std::vector<size_t> filtered_entities;
@@ -1059,7 +1060,7 @@ int main(int argc, char** argv) {
                             current_map.tree_count, current_map.placed_walls.size(), current_map.mines.size());
 
         ImGui::SetNextItemWidth(175.0f);
-        ImGui::SliderFloat("Zoom", &zoom, 0.25f, 6.0f, "%.2fx");
+        ImGui::SliderFloat("Zoom", &zoom, 0.25f, 8.0f, "%.2fx");
         if (ImGui::Button("Fit Map")) fit_camera(win_w, win_h);
         ImGui::SameLine();
         if (ImGui::Button("1:1 Pixels")) {
@@ -1111,7 +1112,45 @@ int main(int argc, char** argv) {
                 ImGui::TableNextColumn(); ImGui::Checkbox("Blueprints DB", &show_blueprints);
 
                 ImGui::TableNextColumn(); ImGui::Checkbox("Sprite Viewer", &show_sprite_viewer);
-                ImGui::TableNextColumn(); ImGui::Checkbox("Audio Jukebox", &show_jukebox);
+                ImGui::TableNextColumn();
+                ImGui::Checkbox("Audio Jukebox", &show_jukebox);
+                if (audio_engine.is_any_audio_playing()) {
+                    ImGui::SameLine(0.0f, 5.0f);
+                    const ImVec2 icon_pos = ImGui::GetCursorScreenPos();
+                    const float h_line = ImGui::GetFrameHeight();
+                    const float cy = icon_pos.y + h_line * 0.5f;
+                    const float x0 = icon_pos.x;
+                    ImDrawList* dl = ImGui::GetWindowDrawList();
+                    const ImU32 col = IM_COL32(90, 235, 130, 255);
+                    // Speaker body + cone
+                    dl->AddRectFilled(ImVec2(x0, cy - 2.5f), ImVec2(x0 + 3.5f, cy + 2.5f), col);
+                    const ImVec2 cone[4] = {
+                        ImVec2(x0 + 3.0f, cy - 2.5f),
+                        ImVec2(x0 + 7.5f, cy - 5.5f),
+                        ImVec2(x0 + 7.5f, cy + 5.5f),
+                        ImVec2(x0 + 3.0f, cy + 2.5f),
+                    };
+                    dl->AddConvexPolyFilled(cone, 4, col);
+                    // Animated sound waves (1..2 arcs pulsing with real time)
+                    const int phase = static_cast<int>(SDL_GetTicks() / 220) % 3;
+                    if (phase >= 1) {
+                        dl->PathArcTo(ImVec2(x0 + 7.5f, cy), 3.2f, -0.85f, 0.85f, 8);
+                        dl->PathStroke(col, 0, 1.5f);
+                    }
+                    if (phase >= 2) {
+                        dl->PathArcTo(ImVec2(x0 + 7.5f, cy), 5.8f, -0.85f, 0.85f, 8);
+                        dl->PathStroke(col, 0, 1.5f);
+                    }
+                    ImGui::Dummy(ImVec2(15.0f, h_line));
+                    if (ImGui::IsItemHovered()) {
+                        const int cur_s = audio_engine.current_stream_index();
+                        if (cur_s >= 0 && cur_s < static_cast<int>(audio_engine.streams().size())) {
+                            ImGui::SetTooltip("Playing: %s", audio_engine.streams()[static_cast<size_t>(cur_s)].name.c_str());
+                        } else {
+                            ImGui::SetTooltip("Playing SFX");
+                        }
+                    }
+                }
 
                 ImGui::TableNextColumn(); ImGui::Checkbox("3D Model Viewer", &show_model_viewer);
                 ImGui::EndTable();
@@ -1522,6 +1561,7 @@ int main(int argc, char** argv) {
                         const auto& banks = audio_engine.wave_banks();
                         if (!banks.empty()) {
                             jb_selected_bank = std::clamp(jb_selected_bank, 0, static_cast<int>(banks.size()) - 1);
+                            ImGui::SetNextItemWidth(260.0f);
                             if (ImGui::BeginCombo("Wave Bank", banks[static_cast<size_t>(jb_selected_bank)].name.c_str())) {
                                 for (int b = 0; b < static_cast<int>(banks.size()); ++b) {
                                     char blbl[96];
@@ -1532,15 +1572,20 @@ int main(int argc, char** argv) {
                                 }
                                 ImGui::EndCombo();
                             }
+                            ImGui::SetNextItemWidth(-1.0f);
+                            ImGui::InputTextWithHint("##jbsfxfilter", "Filter SFX (e.g. KING, SPELL, CLICK, MINIKIT)...",
+                                                     jb_sfx_filter_buf, sizeof(jb_sfx_filter_buf));
                             ImGui::Separator();
-                            if (ImGui::BeginChild("SfxGrid", ImVec2(0, 0), true)) {
-                                const uint32_t count = banks[static_cast<size_t>(jb_selected_bank)].swav_count;
-                                const int cols = 5;
-                                for (uint32_t s = 0; s < count; ++s) {
-                                    if (s % cols != 0) ImGui::SameLine();
-                                    char btn[32];
-                                    std::snprintf(btn, sizeof(btn), "SFX #%02u", s);
-                                    if (ImGui::Button(btn, ImVec2(88.0f, 28.0f))) {
+                            if (ImGui::BeginChild("SfxList", ImVec2(0, 0), true)) {
+                                const auto& bank = banks[static_cast<size_t>(jb_selected_bank)];
+                                for (uint32_t s = 0; s < bank.swav_count; ++s) {
+                                    const std::string& nm = (s < bank.swav_names.size() && !bank.swav_names[s].empty())
+                                                                ? bank.swav_names[s]
+                                                                : "(unreferenced)";
+                                    if (!contains_ci(nm, jb_sfx_filter_buf)) continue;
+                                    char row_lbl[256];
+                                    std::snprintf(row_lbl, sizeof(row_lbl), "[#%02u] %s", s, nm.c_str());
+                                    if (ImGui::Selectable(row_lbl, false)) {
                                         audio_engine.play_sfx(static_cast<size_t>(jb_selected_bank), s);
                                     }
                                 }

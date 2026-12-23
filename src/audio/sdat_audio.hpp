@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace lb {
@@ -31,6 +33,7 @@ struct SdatWaveBankInfo {
     uint32_t file_offset = 0;
     uint32_t file_size = 0;
     uint32_t swav_count = 0;
+    std::vector<std::string> swav_names; // Resolved from SDAT SYMB SEQARC -> SSAR -> SBNK
 };
 
 class SdatAudioEngine {
@@ -55,12 +58,15 @@ public:
     bool play_stream(size_t stream_idx, bool loop = true);
     void stop_music();
     bool play_sfx(size_t bank_idx, uint32_t swav_idx);
+    bool play_sfx_by_name(const std::string& se_name);
 
     void set_music_volume(float v);
     void set_sfx_volume(float v);
     void set_music_loop(bool loop);
 
     bool is_music_playing() const;
+    bool is_sfx_playing() const;
+    bool is_any_audio_playing() const;
     int current_stream_index() const;
     float music_progress_sec() const;
     float music_duration_sec() const;
@@ -78,6 +84,7 @@ private:
     std::vector<uint8_t> sdat_data_;
     std::vector<SdatStreamInfo> streams_;
     std::vector<SdatWaveBankInfo> wave_banks_;
+    std::unordered_map<std::string, std::pair<size_t, uint32_t>> named_sfx_;
 
     SDL_AudioDeviceID dev_id_ = 0;
     mutable std::mutex mix_mutex_;
