@@ -21,7 +21,7 @@ All game assets (maps, tilesets, palettes, blueprints, sprites, 3D models, audio
   - [x] Reusable headless decompiler (`tools/decompile_refs.ps1`, `tools/ghidra_scripts/DecompileRefs.java`) & decoded map section dispatch (`TERR`/`EVNT`/`TRIG`/`MINE`/`MARK`) + `BP/Entities.ebp` record layout (Unit `0x7C` B, Structure `0x74` B, Collectible `0x70` B)
 - [ ] **Milestone 3 — Blueprints, Sprites, 3D Models & Audio**
   - [x] Decoded `LOC/*.lng` (`3,064` localized strings), `BP/Entities.ebp` (`551` blueprints: `90` units, `92` buildings, `27` projectiles, `342` collectibles with HP, cost, build time, range, speed, projectile ID, and sprite/model paths), and `BP/Factions.fbp` (`130` factions, 64 B each) (`tools/dump_blueprints.py`)
-  - [ ] Parse `EVNT` & `!TRIG` in C++ and display pre-placed units, buildings, collectibles, and trigger zones on maps
+  - [x] Native C++ loaders (`src/data/game_data.*`, `src/map/map_loader.*`) for `LOC`, `Entities.ebp`, `Factions.fbp`, and `.map` `EVNT`/`!TRIG` — renders **4,216 pre-placed units/buildings**, **4,607 collectibles**, and **154 trigger zones** across all 122 maps, plus an interactive **Blueprints & Factions DB** window
   - [ ] Render 2D cell animations (`NCER`/`NANR`) and 3D units (`NSBMD`/`NSBCA`)
   - [ ] Decode `Sound/sound_data.sdat` audio
 - [ ] **Milestone 4 — Playable Native RTS Simulation (`Battles::Sim`)**
@@ -49,10 +49,12 @@ lego-battles/
 │   ├── core/
 │   │   ├── nds_rom.hpp/.cpp # NDS header & NitroFS reader
 │   │   └── pmoc.hpp/.cpp    # PMOC & Nintendo LZ11 decompressor
+│   ├── data/
+│   │   └── game_data.hpp/.cpp # LOC/*.lng, BP/Entities.ebp, and BP/Factions.fbp loaders
 │   ├── gfx/
 │   │   └── nitro_gfx.hpp/.cpp # NCLR palette & NCGR tile decoders
 │   ├── map/
-│   │   └── map_loader.hpp/.cpp # MAPTERR, .tbp metatiles, !MARK/!MINE loader & renderer
+│   │   └── map_loader.hpp/.cpp # MAPTERR, .tbp metatiles, EVNT/!TRIG/!MARK/!MINE loader & renderer
 │   └── main.cpp             # SDL2 + OpenGL + Dear ImGui application
 └── tools/
     ├── build.ps1            # Windows MSVC + CMake + Ninja build helper
@@ -118,7 +120,7 @@ You can also pass a custom ROM path, or run the headless 122-map verification te
 ```
 
 ### Viewer Controls
-- **Sidebar**: Filter and select any of the 122 maps, toggle Tile Grid (`24×16`), Layer 0 Terrain / Layer 2 Continent overlays, `!MARK` / `!MINE` pins, and the Tileset Atlas window.
+- **Sidebar**: Filter and select any of the 122 maps, toggle Units & Buildings (`EVNT`), Collectibles (`EVNT`), Trigger Zones (`!TRIG`), Markers (`!MARK`), Mines (`!MINE`), Tile Grid (`24×16`), Layer 0 Terrain / Layer 2 Continent overlays, the **Tileset Atlas**, and the **Blueprints DB** browser (all 551 entities & 130 factions).
 - **Pan**: Drag with any mouse button, or use **WASD / Arrow keys**.
 - **Zoom**: **Mouse wheel** (zooms toward cursor) or the sidebar Zoom slider / `Fit Map` / `1:1 Pixels`.
 - **Fullscreen**: **`F11`** or **`Alt+Enter`** (`Esc` exits fullscreen, or closes the app when windowed).

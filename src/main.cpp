@@ -1,4 +1,5 @@
 #include "core/nds_rom.hpp"
+#include "data/game_data.hpp"
 #include "gfx/nitro_gfx.hpp"
 #include "map/map_loader.hpp"
 
@@ -107,10 +108,28 @@ ImU32 continent_debug_color(uint8_t id) {
     return palette[(id - 1) % (sizeof(palette) / sizeof(palette[0]))];
 }
 
+ImU32 player_slot_color(uint8_t slot) {
+    switch (slot) {
+        case 0: return IM_COL32(60, 150, 255, 235);  // Player 1 (Blue)
+        case 1: return IM_COL32(235, 70, 70, 235);   // Enemy / Player 2 (Red)
+        case 2: return IM_COL32(245, 200, 50, 235);  // Neutral / Player 3 (Gold)
+        case 3: return IM_COL32(70, 220, 100, 235);  // Player 4 (Green)
+        default: return IM_COL32(200, 200, 200, 220);
+    }
+}
+
 int run_verify_all(const lb::NdsRom& rom) {
+    lb::GameData game_data;
+    std::string gd_err;
+    if (!lb::load_game_data_from_rom(rom, game_data, &gd_err)) {
+        std::cerr << "[FAIL] GameData: " << gd_err << "\n";
+        return 1;
+    }
+
     const auto maps = rom.list_prefix("Maps/");
     int passed = 0;
     int failed = 0;
+    size_t total_units = 0, total_items = 0, total_trigs = 0;
     for (const auto& mp : maps) {
         if (mp.size() < 4 || mp.compare(mp.size() - 4, 4, ".map") != 0) continue;
         lb::LoadedMap loaded;
@@ -127,10 +146,18 @@ int run_verify_all(const lb::NdsRom& rom) {
             failed++;
             continue;
         }
+        total_units += loaded.placed_units.size();
+        total_items += loaded.placed_items.size();
+        total_trigs += loaded.triggers.size();
         passed++;
     }
     std::cout << "Verified " << passed << " maps OK, " << failed << " failed (ROM: "
-              << rom.title() << " / " << rom.game_code() << ")\n";
+              << rom.title() << " / " << rom.game_code() << ")\n"
+              << "GameData: " << game_data.loc_strings.size() << " strings, "
+              << game_data.entities.size() << " entities, "
+              << game_data.factions.size() << " factions\n"
+              << "Map objects: " << total_units << " units/bldgs, "
+              << total_items << " collectibles, " << total_trigs << " triggers\n";
     return failed == 0 ? 0 : 1;
 }
 
@@ -162,6 +189,12 @@ int main(int argc, char** argv) {
 
     if (verify_all) {
         return run_verify_all(rom);
+    }
+
+    lb::GameData game_data;
+    if (!lb::load_game_data_from_rom(rom, game_data, &err)) {
+        std::cerr << "Error loading GameData (LOC/Entities/Factions): " << err << "\n";
+        return 1;
     }
 
     std::vector<std::string> map_paths;
@@ -273,10 +306,15 @@ int main(int argc, char** argv) {
     bool show_grid = false;
     bool show_terrain_overlay = false;
     bool show_continent_overlay = false;
-    bool show_markers = true;
+    bool show_units = true;
+    bool show_items = true;
+    bool show_triggers = true;
+    bool show_markers = false;
     bool show_mines = true;
     bool show_atlas = false;
+    bool show_blueprints = false;
     char filter_buf[128]{};
+    char bp_filter_buf[128]{};
 
     bool dragging = false;
     int last_mouse_x = 0;
@@ -401,6 +439,61 @@ int main(int argc, char** argv) {
             }
         }
 
+        // Optional !TRIG Trigger Zones
+        if (show_triggers) {
+            for (const auto& tz : current_map.triggers) {
+                const float x0 = cam_x + std::min(tz.x0, tz.x1) * cell_w;
+                const float y0 = cam_y + std::min(tz.y0, tz.y1) * cell_h;
+                const float x1 = cam_x + (std::max(tz.x0, tz.x1) + 1) * cell_w;
+                const float y1 = cam_y + (std::max(tz.y0, tz.y1) + 1) * cell_h;
+                bg->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(60, 235, 190, 45));
+                bg->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(60, 245, 200, 210), 0.0f, 0, 2.0f);
+                char lbl[24];
+                std::snprintf(lbl, sizeof(lbl), "TRIG %u", tz.trigger_id);
+                bg->AddText(ImVec2(x0 + 4.0f, y0 + 2.0f), IM_COL32(160, 255, 230, 255), lbl);
+            }
+        }
+
+        // Optional EVNT Pre-placed Collectibles / Items
+        if (show_items) {
+            for (const auto& it : current_map.placed_items) {
+                const float cx = cam_x + (it.x + 0.5f) * cell_w;
+                const float cy = cam_y + (it.y + 0.5f) * cell_h;
+                const float r = std::max(4.5f, 4.5f * zoom);
+                const ImVec2 pts[4] = {
+                    ImVec2(cx, cy - r), ImVec2(cx + r, cy),
+                    ImVec2(cx, cy + r), ImVec2(cx - r, cy)
+                };
+                bg->AddConvexPolyFilled(pts, 4, IM_COL32(220, 90, 255, 225));
+                bg->AddPolyline(pts, 4, IM_COL32(20, 0, 30, 255), ImDrawFlags_Closed, 1.5f);
+            }
+        }
+
+        // Optional EVNT Pre-placed Units & Buildings
+        if (show_units) {
+            for (const auto& u : current_map.placed_units) {
+                const float cx = cam_x + (u.x + 0.5f) * cell_w;
+                const float cy = cam_y + (u.y + 0.5f) * cell_h;
+                const ImU32 col = player_slot_color(u.player_slot);
+                const bool is_building = (u.role_cat >= 7);
+                if (is_building) {
+                    const float rx = std::max(6.5f, 8.5f * zoom);
+                    const float ry = std::max(5.5f, 6.5f * zoom);
+                    bg->AddRectFilled(ImVec2(cx - rx, cy - ry), ImVec2(cx + rx, cy + ry), col, 2.0f);
+                    bg->AddRect(ImVec2(cx - rx, cy - ry), ImVec2(cx + rx, cy + ry), IM_COL32(10, 10, 10, 255), 2.0f, 0, 2.0f);
+                } else {
+                    const float r = std::max(5.0f, 6.0f * zoom);
+                    bg->AddCircleFilled(ImVec2(cx, cy), r, col);
+                    bg->AddCircle(ImVec2(cx, cy), r, IM_COL32(10, 10, 10, 255), 0, 2.0f);
+                }
+                if (zoom >= 0.85f) {
+                    const lb::EntityBlueprint* bp = game_data.find_by_theme_and_role(current_map.tileset_name, u.role_cat, u.unit_index);
+                    const char* label = (bp && !bp->display_name.empty()) ? bp->display_name.c_str() : lb::GameData::role_category_name(u.role_cat);
+                    bg->AddText(ImVec2(cx + 8.0f, cy - 7.0f), IM_COL32(255, 255, 255, 255), label);
+                }
+            }
+        }
+
         // Optional !MARK and !MINE overlays
         if (show_markers) {
             for (const auto& pt : current_map.markers) {
@@ -459,8 +552,10 @@ int main(int argc, char** argv) {
         ImGui::Text("Map: %s", current_map.stem.c_str());
         ImGui::Text("Size: %ux%u cells (%dx%d px)", current_map.width, current_map.height, map_tex.width, map_tex.height);
         ImGui::Text("Tileset: %s", current_map.tileset_name.c_str());
-        ImGui::Text("Detail tiles: %zu | Markers: %zu | Mines: %zu",
-                    current_map.detail_metatiles.size(), current_map.markers.size(), current_map.mines.size());
+        ImGui::Text("Units/Bldgs: %zu | Items: %zu | Trigs: %zu",
+                    current_map.placed_units.size(), current_map.placed_items.size(), current_map.triggers.size());
+        ImGui::TextDisabled("Detail tiles: %zu | Marks: %zu | Mines: %zu",
+                            current_map.detail_metatiles.size(), current_map.markers.size(), current_map.mines.size());
 
         ImGui::Separator();
         ImGui::SliderFloat("Zoom", &zoom, 0.25f, 6.0f, "%.2fx");
@@ -472,37 +567,55 @@ int main(int argc, char** argv) {
             cam_y = 10.0f;
         }
 
-        ImGui::Checkbox("Tile Grid (24x16)", &show_grid);
-        ImGui::Checkbox("Terrain Overlay (Layer 0)", &show_terrain_overlay);
-        ImGui::Checkbox("Continent Overlay (Layer 2)", &show_continent_overlay);
+        ImGui::Checkbox("Units & Buildings (EVNT)", &show_units);
+        ImGui::Checkbox("Collectibles (EVNT)", &show_items);
+        ImGui::SameLine();
+        ImGui::Checkbox("Triggers (!TRIG)", &show_triggers);
         ImGui::Checkbox("Markers (!MARK)", &show_markers);
         ImGui::SameLine();
         ImGui::Checkbox("Mines (!MINE)", &show_mines);
-        ImGui::Checkbox("Show Tileset Atlas", &show_atlas);
+        ImGui::Checkbox("Tile Grid (24x16)", &show_grid);
+        ImGui::Checkbox("Terrain Overlay (L0)", &show_terrain_overlay);
+        ImGui::SameLine();
+        ImGui::Checkbox("Continents (L2)", &show_continent_overlay);
+        ImGui::Checkbox("Tileset Atlas", &show_atlas);
+        ImGui::SameLine();
+        ImGui::Checkbox("Blueprints DB", &show_blueprints);
 
         // Hover inspector
         ImGui::Separator();
-        ImGui::Text("Tile Inspector");
+        ImGui::Text("Tile & Object Inspector");
         if (hover_x >= 0 && hover_y >= 0) {
             const size_t idx = static_cast<size_t>(hover_y) * current_map.width + hover_x;
             const uint16_t mt_id = current_map.metatile_ids[idx];
             const bool is_detail = mt_id >= lb::kDetailTileOffset;
-            ImGui::Text("Cell: (%d, %d)", hover_x, hover_y);
-            ImGui::Text("Metatile: %u (%s %u)", mt_id,
-                        is_detail ? "Detail" : "Base",
-                        is_detail ? (mt_id - lb::kDetailTileOffset) : mt_id);
+            ImGui::Text("Cell: (%d, %d) | Metatile: %u (%s)", hover_x, hover_y, mt_id, is_detail ? "Detail" : "Base");
             ImGui::Text("L0 Terrain: %u | L1 Flags: 0x%02X | L2 Cont: %u",
                         current_map.terrain_layer[idx],
                         current_map.flags_layer[idx],
                         current_map.continent_layer[idx]);
-            lb::Metatile3x2 mt{};
-            if (current_map.get_metatile(mt_id, mt)) {
-                ImGui::TextDisabled("8x8: [%u,%u,%u / %u,%u,%u]",
-                                    mt[0] & 0x3FF, mt[1] & 0x3FF, mt[2] & 0x3FF,
-                                    mt[3] & 0x3FF, mt[4] & 0x3FF, mt[5] & 0x3FF);
+            for (const auto& u : current_map.placed_units) {
+                if (u.x == hover_x && u.y == hover_y) {
+                    const lb::EntityBlueprint* bp = game_data.find_by_theme_and_role(current_map.tileset_name, u.role_cat, u.unit_index);
+                    ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f), "Unit/Bldg: %s (Slot %u, Grp %u)",
+                                       bp ? bp->display_name.c_str() : lb::GameData::role_category_name(u.role_cat),
+                                       u.player_slot, u.group_id);
+                    if (bp) {
+                        ImGui::TextDisabled("  %s | HP:%u Cost:%u Rng:%u",
+                                            bp->internal_name.c_str(), bp->max_hp, bp->cost, bp->attack_range);
+                        ImGui::TextDisabled("  Asset: %s", bp->asset_path.c_str());
+                    }
+                }
+            }
+            for (const auto& it : current_map.placed_items) {
+                if (it.x == hover_x && it.y == hover_y) {
+                    const lb::EntityBlueprint* bp = game_data.find_collectible(it.collectible_id);
+                    ImGui::TextColored(ImVec4(0.90f, 0.55f, 1.0f, 1.0f), "Item #%u: %s (Grp %u)",
+                                       it.collectible_id, bp ? bp->internal_name.c_str() : "Collectible", it.group_id);
+                }
             }
         } else {
-            ImGui::TextDisabled("Hover over map to inspect tile...");
+            ImGui::TextDisabled("Hover over map to inspect tile/objects...");
         }
 
         // Map selector list
@@ -519,6 +632,79 @@ int main(int argc, char** argv) {
         }
         ImGui::EndChild();
         ImGui::End();
+
+        // Optional floating Blueprints & Factions Browser window
+        if (show_blueprints) {
+            ImGui::SetNextWindowSize(ImVec2(760, 520), ImGuiCond_FirstUseEver);
+            if (ImGui::Begin("Blueprints & Factions Database", &show_blueprints)) {
+                ImGui::InputTextWithHint("##bpfilter", "Search entities or factions (e.g. Dragon, Pirate, KCM01)...",
+                                         bp_filter_buf, sizeof(bp_filter_buf));
+                if (ImGui::BeginTabBar("DbTabs")) {
+                    if (ImGui::BeginTabItem("Entities (551)")) {
+                        if (ImGui::BeginTable("EntTable", 8, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY)) {
+                            ImGui::TableSetupScrollFreeze(0, 1);
+                            ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 36.0f);
+                            ImGui::TableSetupColumn("Internal", ImGuiTableColumnFlags_WidthFixed, 145.0f);
+                            ImGui::TableSetupColumn("Display Name", ImGuiTableColumnFlags_WidthFixed, 125.0f);
+                            ImGui::TableSetupColumn("Kind", ImGuiTableColumnFlags_WidthFixed, 62.0f);
+                            ImGui::TableSetupColumn("HP", ImGuiTableColumnFlags_WidthFixed, 42.0f);
+                            ImGui::TableSetupColumn("Cost", ImGuiTableColumnFlags_WidthFixed, 42.0f);
+                            ImGui::TableSetupColumn("Rng", ImGuiTableColumnFlags_WidthFixed, 34.0f);
+                            ImGui::TableSetupColumn("Asset Path", ImGuiTableColumnFlags_WidthStretch);
+                            ImGui::TableHeadersRow();
+
+                            for (const auto& e : game_data.entities) {
+                                if (!contains_ci(e.internal_name, bp_filter_buf) &&
+                                    !contains_ci(e.display_name, bp_filter_buf) &&
+                                    !contains_ci(e.asset_path, bp_filter_buf)) {
+                                    continue;
+                                }
+                                ImGui::TableNextRow();
+                                ImGui::TableNextColumn(); ImGui::Text("%u", e.id);
+                                ImGui::TableNextColumn(); ImGui::TextUnformatted(e.internal_name.c_str());
+                                ImGui::TableNextColumn(); ImGui::TextUnformatted(e.display_name.c_str());
+                                const char* kstr = "Coll";
+                                if (e.kind == lb::EntityKind::Unit) kstr = (e.render_mode == 2) ? "Unit 3D" : "Unit 2D";
+                                else if (e.kind == lb::EntityKind::Building) kstr = "Building";
+                                else if (e.kind == lb::EntityKind::Projectile) kstr = "Proj";
+                                ImGui::TableNextColumn(); ImGui::TextUnformatted(kstr);
+                                ImGui::TableNextColumn(); if (e.raw_type == 0) ImGui::Text("%u", e.max_hp); else ImGui::TextDisabled("-");
+                                ImGui::TableNextColumn(); if (e.raw_type == 0) ImGui::Text("%u", e.cost); else ImGui::TextDisabled("-");
+                                ImGui::TableNextColumn(); if (e.raw_type == 0) ImGui::Text("%u", e.attack_range); else ImGui::TextDisabled("-");
+                                ImGui::TableNextColumn(); ImGui::TextUnformatted(e.asset_path.c_str());
+                            }
+                            ImGui::EndTable();
+                        }
+                        ImGui::EndTabItem();
+                    }
+
+                    if (ImGui::BeginTabItem("Factions (130)")) {
+                        if (ImGui::BeginChild("FacList")) {
+                            for (const auto& f : game_data.factions) {
+                                if (!contains_ci(f.name, bp_filter_buf)) continue;
+                                char hdr[128];
+                                std::snprintf(hdr, sizeof(hdr), "#%03u  %s  (%zu blueprints)", f.id, f.name.c_str(), f.roster_bp_ids.size());
+                                if (ImGui::TreeNode(hdr)) {
+                                    for (uint16_t bid : f.roster_bp_ids) {
+                                        const lb::EntityBlueprint* bp = game_data.find_entity(bid);
+                                        if (bp) {
+                                            ImGui::BulletText("[%u] %s (%s) — HP:%u Cost:%u",
+                                                              bp->id, bp->display_name.c_str(), bp->internal_name.c_str(),
+                                                              bp->max_hp, bp->cost);
+                                        }
+                                    }
+                                    ImGui::TreePop();
+                                }
+                            }
+                        }
+                        ImGui::EndChild();
+                        ImGui::EndTabItem();
+                    }
+                    ImGui::EndTabBar();
+                }
+            }
+            ImGui::End();
+        }
 
         // Optional floating Tileset Atlas window
         if (show_atlas && atlas_tex.id != 0) {

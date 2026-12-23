@@ -51,6 +51,7 @@ add_executable(lego_battles_pc
     src/main.cpp
     src/core/nds_rom.cpp
     src/core/pmoc.cpp
+    src/data/game_data.cpp
     src/gfx/nitro_gfx.cpp
     src/map/map_loader.cpp
 )

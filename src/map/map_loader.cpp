@@ -57,15 +57,95 @@ size_t find_tag(const std::vector<uint8_t>& buf, size_t start, const char* tag) 
     return std::string::npos;
 }
 
-void parse_markers_and_mines(const std::vector<uint8_t>& dec, size_t after_rret, LoadedMap& out) {
+void parse_map_sections(const std::vector<uint8_t>& dec, size_t after_rret, LoadedMap& out) {
+    out.placed_units.clear();
+    out.placed_items.clear();
+    out.triggers.clear();
     out.markers.clear();
     out.mines.clear();
 
-    // Parse !MARK: repeated blocks of ['L', group_id, count, (x, y, z)...] until !MINE
+    const size_t evnt_pos = find_tag(dec, after_rret, "EVNT");
+    const size_t trig_pos = find_tag(dec, after_rret, "!TRIG");
     const size_t mark_pos = find_tag(dec, after_rret, "!MARK");
     const size_t mine_pos = find_tag(dec, after_rret, "!MINE");
     const size_t end_pos = find_tag(dec, after_rret, "!PAM");
 
+    // 1. Parse EVNT (matches FUN_020a3bb0 -> FUN_020a4b70)
+    if (evnt_pos != std::string::npos && trig_pos != std::string::npos && trig_pos > evnt_pos + 4) {
+        size_t p = evnt_pos + 4;
+        while (p < trig_pos && dec[p] != '!') {
+            if (p + 3 > trig_pos) break;
+            p++; // tag byte ('L')
+            const uint8_t group_id = dec[p++];
+            const uint8_t n_pos = dec[p++];
+            p += static_cast<size_t>(n_pos) * 2;
+            if (p >= trig_pos) break;
+
+            const uint8_t has_rect = dec[p++];
+            if (has_rect != 0) p += 4;
+            if (p >= trig_pos) break;
+
+            const uint8_t n_units = dec[p++];
+            for (uint8_t i = 0; i < n_units && p + 9 <= trig_pos; ++i) {
+                MapPlacedUnit u;
+                u.group_id = group_id;
+                u.x = dec[p + 0];
+                u.y = dec[p + 1];
+                u.player_slot = dec[p + 2];
+                u.role_cat = dec[p + 3];
+                u.unit_index = dec[p + 4];
+                u.param5 = dec[p + 5];
+                u.param6 = dec[p + 6];
+                u.param7 = dec[p + 7];
+                u.param8 = dec[p + 8];
+                p += 9;
+                out.placed_units.push_back(u);
+            }
+            if (p >= trig_pos) break;
+
+            const uint8_t n_items = dec[p++];
+            for (uint8_t i = 0; i < n_items && p + 8 <= trig_pos; ++i) {
+                MapPlacedItem it;
+                it.group_id = group_id;
+                it.x = dec[p + 0];
+                it.y = dec[p + 1];
+                it.player_slot = dec[p + 2];
+                it.collectible_id = dec[p + 4];
+                p += 8;
+                out.placed_items.push_back(it);
+            }
+            if (p >= trig_pos) break;
+
+            const uint8_t n_spawns = dec[p++];
+            p += static_cast<size_t>(n_spawns) * 3;
+        }
+    }
+
+    // 2. Parse !TRIG (matches FUN_020a3c5c -> FUN_020a5474)
+    if (trig_pos != std::string::npos && mark_pos != std::string::npos && mark_pos > trig_pos + 5) {
+        size_t p = trig_pos + 5;
+        while (p < mark_pos && dec[p] != '!') {
+            if (p + 3 > mark_pos) break;
+            p++; // tag byte ('L')
+            const uint8_t trig_id = dec[p++];
+            const uint8_t has_data = dec[p++];
+            if (has_data != 0 && p + 10 <= mark_pos) {
+                MapTriggerZone tz;
+                tz.trigger_id = trig_id;
+                tz.x0 = dec[p + 0];
+                tz.y0 = dec[p + 1];
+                tz.x1 = dec[p + 2];
+                tz.y1 = dec[p + 3];
+                tz.team = dec[p + 4];
+                tz.type = dec[p + 8];
+                tz.flags = dec[p + 9];
+                p += 10;
+                out.triggers.push_back(tz);
+            }
+        }
+    }
+
+    // 3. Parse !MARK (matches FUN_020a3d6c -> FUN_020a475c)
     if (mark_pos != std::string::npos && mine_pos != std::string::npos && mine_pos > mark_pos + 5) {
         size_t p = mark_pos + 5;
         while (p + 3 <= mine_pos && dec[p] == 'L') {
@@ -83,7 +163,7 @@ void parse_markers_and_mines(const std::vector<uint8_t>& dec, size_t after_rret,
         }
     }
 
-    // Parse !MINE: 4 lists of ['L', count, (x, y)...] until !PAM
+    // 4. Parse !MINE (matches FUN_020a3b3c)
     if (mine_pos != std::string::npos && end_pos != std::string::npos && end_pos > mine_pos + 5) {
         size_t p = mine_pos + 5;
         uint8_t slot = 0;
@@ -167,7 +247,7 @@ bool load_map_from_rom(const NdsRom& rom, const std::string& map_nitro_path, Loa
         out.metatile_ids[i] = read_u16(dec.data() + tile_pos + i * 2);
     }
 
-    parse_markers_and_mines(dec, rret_pos + 4, out);
+    parse_map_sections(dec, rret_pos + 4, out);
 
     // Load tileset NCGR + NCLR
     std::vector<uint8_t> ncgr_raw, ncgr_dec, nclr_raw;

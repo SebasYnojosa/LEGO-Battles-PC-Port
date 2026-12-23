@@ -23,6 +23,38 @@ struct MapPoint {
     uint8_t y = 0;
 };
 
+struct MapPlacedUnit {
+    uint8_t group_id = 0;
+    uint8_t x = 0;
+    uint8_t y = 0;
+    uint8_t player_slot = 0;
+    uint8_t role_cat = 0;
+    uint8_t unit_index = 0;
+    uint8_t param5 = 0; // Typically 100 (HP % or facing)
+    uint8_t param6 = 0;
+    uint8_t param7 = 0;
+    uint8_t param8 = 0;
+};
+
+struct MapPlacedItem {
+    uint8_t group_id = 0;
+    uint8_t x = 0;
+    uint8_t y = 0;
+    uint8_t player_slot = 0;
+    uint8_t collectible_id = 0;
+};
+
+struct MapTriggerZone {
+    uint8_t trigger_id = 0;
+    uint8_t x0 = 0;
+    uint8_t y0 = 0;
+    uint8_t x1 = 0;
+    uint8_t y1 = 0;
+    uint8_t team = 0;
+    uint8_t type = 0;
+    uint8_t flags = 0;
+};
+
 struct LoadedMap {
     std::string nitro_path;
     std::string stem;
@@ -42,8 +74,11 @@ struct LoadedMap {
     NitroTilesetGfx tileset_gfx;
     NitroPalette tileset_pal;
 
-    std::vector<MapPoint> markers; // Parsed from !MARK
-    std::vector<MapPoint> mines;   // Parsed from !MINE
+    std::vector<MapPlacedUnit> placed_units; // Parsed from EVNT (units & buildings)
+    std::vector<MapPlacedItem> placed_items; // Parsed from EVNT (collectibles/items)
+    std::vector<MapTriggerZone> triggers;    // Parsed from !TRIG
+    std::vector<MapPoint> markers;           // Parsed from !MARK
+    std::vector<MapPoint> mines;             // Parsed from !MINE
 
     // Look up the 6 NDS BG tile entries for a given cell's metatile ID.
     bool get_metatile(uint16_t metatile_id, Metatile3x2& out) const;
