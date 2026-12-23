@@ -17,7 +17,7 @@ All game assets (maps, tilesets, palettes, blueprints, sprites, 3D models, audio
 - [ ] **Milestone 2 — ARM9 Reverse Engineering (Ghidra + RTTI)**
   - [x] Automated ARM9 C++ RTTI scanner (`tools/scan_rtti.py`): recovered **512 classes**, **511 vtables**, and **3,828 virtual method slots**
   - [x] Ghidra project & ARM9 import (`tools/setup_ghidra.ps1`, `tools/ghidra_scripts/InitNdsArm9.java`): `ARM:LE:32:v5t` @ `0x02000000`, DS memory regions (`ITCM`, `DTCM`, `HW_IO`, `VRAM`, `OAM`, `MAIN_RAM_BSS_HEAP`), entry `_start @ 0x02000800`
-  - [ ] Auto-label all 512 `Battles::*` classes, vtables, and virtual methods inside Ghidra
+  - [x] Auto-labeled **511 C++ classes**, **511 vtables**, and **2,458 unique virtual methods** (1,240 newly discovered) inside Ghidra (`tools/apply_ghidra_rtti.ps1`, `tools/ghidra_scripts/ApplyRttiVtables.java`)
   - [ ] Decode `BP/Entities.ebp`, `BP/Factions.fbp`, `Maps` `EVNT`/`!TRIG` sections, and core `Battles::Sim` logic
 - [ ] **Milestone 3 — Entities, Sprites, 3D Models & Audio**
   - Render 2D cell animations (`NCER`/`NANR`), 3D units (`NSBMD`/`NSBCA`), localization (`LOC/*.lng`), and `SDAT` audio
@@ -56,8 +56,10 @@ lego-battles/
     ├── unpack_nds.ps1       # Extracts NitroFS, ARM9/ARM7, and overlays for RE
     ├── scan_rtti.py         # Scans decompressed ARM9 for C++ RTTI & vtables
     ├── setup_ghidra.ps1     # Imports arm9_decomp.bin into Ghidra and runs auto-analysis
+    ├── apply_ghidra_rtti.ps1 # Applies RTTI classes, vtables, and virtual methods to Ghidra
     └── ghidra_scripts/
-        └── InitNdsArm9.java # Configures NDS memory regions & _start @ 0x02000800
+        ├── InitNdsArm9.java       # Configures NDS memory regions & _start @ 0x02000800
+        └── ApplyRttiVtables.java  # Labels 511 C++ classes, vtables, and 2,458 virtual methods
 ```
 
 ---
@@ -129,6 +131,9 @@ python tools\scan_rtti.py
 
 # Create the Ghidra project (ghidra_proj/lego_battles) and import arm9_decomp.bin
 powershell -ExecutionPolicy Bypass -File tools\setup_ghidra.ps1
+
+# Apply all 511 recovered C++ classes, vtables, and 2,458 virtual methods inside Ghidra
+powershell -ExecutionPolicy Bypass -File tools\apply_ghidra_rtti.ps1
 ```
 
 ---

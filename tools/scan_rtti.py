@@ -169,9 +169,38 @@ def main() -> None:
     classes = sorted(ti_by_addr.values(), key=lambda c: c["name"])
     with_vt = [c for c in classes if c["vtables"]]
 
-    OUT_JSON.write_text(json.dumps(classes, indent=2), encoding="utf-8")
+    # Topological sort: base classes before derived classes so inherited vfunc slots
+    # keep their owning base class name instead of being overwritten by subclasses.
+    by_name = {c["name"]: c for c in classes}
+    depth_cache: dict[str, int] = {}
+
+    def get_depth(name: str, seen: set[str]) -> int:
+        if name in depth_cache:
+            return depth_cache[name]
+        if name in seen or name not in by_name:
+            return 0
+        seen.add(name)
+        base = by_name[name]["base_name"]
+        d = (1 + get_depth(base, seen)) if base else 0
+        depth_cache[name] = d
+        return d
+
+    ordered = sorted(classes, key=lambda c: (get_depth(c["name"], set()), c["name"]))
+
+    OUT_JSON.write_text(json.dumps(ordered, indent=2), encoding="utf-8")
+
+    out_tsv = OUT_JSON.with_suffix(".tsv")
+    tsv_lines = ["name\tbase_name\ttypeinfo_addr\tvtable_addr\tfunctions"]
+    for c in ordered:
+        vt_addr = c["vtables"][0]["vtable_addr"] if c["vtables"] else 0
+        fns = ",".join(f"0x{fn:08X}" for fn in c["vtables"][0]["functions"]) if c["vtables"] else ""
+        tsv_lines.append(
+            f"{c['name']}\t{c['base_name'] or ''}\t0x{c['typeinfo_addr']:08X}\t0x{vt_addr:08X}\t{fns}"
+        )
+    out_tsv.write_text("\n".join(tsv_lines) + "\n", encoding="utf-8")
+
     print(f"Found {total_vtables} vtables across {len(with_vt)}/{len(classes)} classes ({total_vfuncs} virtual method slots)")
-    print(f"Saved full catalog to {OUT_JSON}\n")
+    print(f"Saved full catalog to {OUT_JSON} and {out_tsv}\n")
 
     print("=== Sample Battles::Sim classes with vtables & inheritance ===")
     shown = 0
