@@ -1,7 +1,9 @@
 #include "audio/sdat_audio.hpp"
 #include "core/nds_rom.hpp"
 #include "data/game_data.hpp"
+#include "gfx/model_renderer.hpp"
 #include "gfx/nitro_gfx.hpp"
+#include "gfx/nsbmd.hpp"
 #include "gfx/sprite_bank.hpp"
 #include "map/map_loader.hpp"
 
@@ -201,7 +203,29 @@ int run_verify_all(const lb::NdsRom& rom) {
     }
     std::cout << "Audio SDAT: " << strm_ok << "/" << audio.streams().size() << " music streams, "
               << swav_ok << " SFX waveforms decoded OK\n";
-    return (failed == 0 && strm_ok == audio.streams().size()) ? 0 : 1;
+
+    size_t mdl_total = 0, mdl_ok = 0, mdl_tris = 0, mdl_tex = 0;
+    for (const auto& f : rom.files()) {
+        if (f.path.size() >= 6) {
+            std::string tail = f.path.substr(f.path.size() - 6);
+            for (char& c : tail) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (tail == ".nsbmd") {
+                mdl_total++;
+                lb::NsbmdModel m;
+                std::string merr;
+                if (lb::load_nsbmd_from_rom(rom, f.path, m, &merr)) {
+                    mdl_ok++;
+                    mdl_tris += m.total_triangles();
+                    mdl_tex += m.textures.size();
+                } else {
+                    std::cerr << "[FAIL] NSBMD " << f.path << ": " << merr << "\n";
+                }
+            }
+        }
+    }
+    std::cout << "3D NSBMD: " << mdl_ok << "/" << mdl_total << " models decoded OK ("
+              << mdl_tris << " triangles, " << mdl_tex << " textures)\n";
+    return (failed == 0 && strm_ok == audio.streams().size() && mdl_ok == mdl_total) ? 0 : 1;
 }
 
 } // namespace
@@ -316,6 +340,21 @@ int main(int argc, char** argv) {
     if (!sprite_bank.init(rom, &err)) {
         std::cerr << "Warning: SpriteBank init failed: " << err << "\n";
     }
+
+    lb::ModelRenderer3D model_renderer;
+    if (!model_renderer.init(&err)) {
+        std::cerr << "Warning: ModelRenderer3D init failed: " << err << "\n";
+    }
+
+    std::vector<std::string> nsbmd_paths;
+    for (const auto& f : rom.files()) {
+        if (f.path.size() >= 6) {
+            std::string tail = f.path.substr(f.path.size() - 6);
+            for (char& c : tail) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (tail == ".nsbmd") nsbmd_paths.push_back(f.path);
+        }
+    }
+    std::sort(nsbmd_paths.begin(), nsbmd_paths.end());
 
     lb::LoadedMap current_map;
     GlTexture map_tex;
@@ -435,8 +474,16 @@ int main(int argc, char** argv) {
     bool show_blueprints = false;
     bool show_sprite_viewer = false;
     bool show_jukebox = false;
+    bool show_model_viewer = false;
     int sv_selected_idx = 0;
     int sv_team_idx = 1; // 0=Red, 1=Blue, 2=Green, 3=Gold, 4=Purple, 5=White
+    int mv_selected_idx = 0;
+    float mv_yaw = 35.0f;
+    float mv_pitch = 22.0f;
+    float mv_dist = 3.0f;
+    bool mv_autorotate = true;
+    bool mv_wireframe = false;
+    bool mv_lighting = true;
     int jb_selected_bank = 0;
     bool jb_loop_music = true;
     int jb_music_vol = 70;
@@ -446,6 +493,7 @@ int main(int argc, char** argv) {
     char bp_filter_buf[128]{};
     char sv_filter_buf[128]{};
     char jb_filter_buf[128]{};
+    char mv_filter_buf[128]{};
     std::string cached_bp_filter = "\x01"; // Force initial filter population
     std::vector<size_t> filtered_entities;
     std::vector<size_t> filtered_factions;
@@ -626,6 +674,17 @@ int main(int argc, char** argv) {
                                          static_cast<float>(spec.src_y + spec.src_h) / static_cast<float>(spec.tex_h));
                         bg->AddImage(static_cast<ImTextureID>(spec.tex_id), ImVec2(x0, y0), ImVec2(x0 + dw, y0 + dh), uv0, uv1);
                         drew_sprite = true;
+                    } else if (bp->asset_path.rfind("Models/", 0) == 0) {
+                        const GLuint icon = model_renderer.get_map_icon_texture(rom, bp->asset_path);
+                        if (icon != 0) {
+                            const float sz = 54.0f * zoom;
+                            const float x0 = cx - sz * 0.5f;
+                            const float y0 = cy - sz * 0.62f;
+                            // Flip V for OpenGL FBO texture
+                            bg->AddImage(static_cast<ImTextureID>(icon), ImVec2(x0, y0), ImVec2(x0 + sz, y0 + sz),
+                                         ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+                            drew_sprite = true;
+                        }
                     }
                 }
 
@@ -757,6 +816,7 @@ int main(int argc, char** argv) {
         ImGui::Checkbox("Sprite Sheet Viewer", &show_sprite_viewer);
         ImGui::SameLine();
         ImGui::Checkbox("Audio Jukebox", &show_jukebox);
+        ImGui::Checkbox("3D Model Viewer (NSBMD)", &show_model_viewer);
 
         // Hover inspector
         ImGui::Separator();
@@ -899,6 +959,87 @@ int main(int argc, char** argv) {
                     }
                     ImGui::EndTabBar();
                 }
+            }
+            ImGui::End();
+        }
+
+        // Optional floating Interactive 3D Model Viewer (all 39 Models/*.nsbmd)
+        if (show_model_viewer) {
+            ImGui::SetNextWindowSize(ImVec2(780, 540), ImGuiCond_FirstUseEver);
+            const ImGuiWindowFlags mv_win_flags = io.KeyCtrl ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoMove;
+            if (ImGui::Begin("3D Model Viewer (Models/*.nsbmd)", &show_model_viewer, mv_win_flags)) {
+                ImGui::BeginChild("MvLeft", ImVec2(220, 0), true);
+                ImGui::InputTextWithHint("##mvfilter", "Filter models...", mv_filter_buf, sizeof(mv_filter_buf));
+                ImGui::Separator();
+                for (int i = 0; i < static_cast<int>(nsbmd_paths.size()); ++i) {
+                    if (!contains_ci(nsbmd_paths[static_cast<size_t>(i)], mv_filter_buf)) continue;
+                    if (ImGui::Selectable(nsbmd_paths[static_cast<size_t>(i)].c_str(), i == mv_selected_idx)) {
+                        mv_selected_idx = i;
+                    }
+                }
+                ImGui::EndChild();
+
+                ImGui::SameLine();
+                ImGui::BeginChild("MvRight", ImVec2(0, 0), false);
+                ImGui::Checkbox("Auto-Rotate", &mv_autorotate);
+                ImGui::SameLine();
+                ImGui::Checkbox("Lighting", &mv_lighting);
+                ImGui::SameLine();
+                ImGui::Checkbox("Wireframe", &mv_wireframe);
+                ImGui::SameLine();
+                if (ImGui::Button("Reset Cam")) {
+                    mv_yaw = 35.0f;
+                    mv_pitch = 22.0f;
+                    mv_dist = 3.0f;
+                }
+
+                if (mv_autorotate) {
+                    mv_yaw += 35.0f * dt;
+                    if (mv_yaw >= 360.0f) mv_yaw -= 360.0f;
+                }
+
+                if (mv_selected_idx >= 0 && mv_selected_idx < static_cast<int>(nsbmd_paths.size())) {
+                    const lb::UploadedNsbmd* up = model_renderer.get_model(rom, nsbmd_paths[static_cast<size_t>(mv_selected_idx)]);
+                    if (up) {
+                        ImGui::Text("%s  |  %zu triangles  |  %zu textures",
+                                    up->model.model_name.c_str(),
+                                    up->model.total_triangles(),
+                                    up->model.textures.size());
+                        ImGui::SameLine();
+                        ImGui::TextDisabled("(Drag: Orbit | Wheel: Zoom | Hold Ctrl: Move Window)");
+                        const ImVec2 avail = ImGui::GetContentRegionAvail();
+                        const int vw = std::max(128, static_cast<int>(avail.x));
+                        const int vh = std::max(128, static_cast<int>(avail.y));
+                        const GLuint preview_tex = model_renderer.render_preview(
+                            *up, vw, vh, mv_yaw, mv_pitch, mv_dist, mv_wireframe, mv_lighting, false);
+                        if (preview_tex != 0) {
+                            const ImVec2 vp_pos = ImGui::GetCursorScreenPos();
+                            const ImVec2 vp_size(static_cast<float>(vw), static_cast<float>(vh));
+                            ImGui::GetWindowDrawList()->AddImage(
+                                static_cast<ImTextureID>(preview_tex),
+                                vp_pos,
+                                ImVec2(vp_pos.x + vp_size.x, vp_pos.y + vp_size.y),
+                                ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+
+                            if (!io.KeyCtrl) {
+                                ImGui::InvisibleButton("##mv_orbit", vp_size, ImGuiButtonFlags_MouseButtonLeft);
+                                if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
+                                    mv_autorotate = false;
+                                    mv_yaw -= io.MouseDelta.x * 0.65f;
+                                    mv_pitch = std::clamp(mv_pitch + io.MouseDelta.y * 0.55f, -80.0f, 80.0f);
+                                }
+                                if (ImGui::IsItemHovered() && io.MouseWheel != 0.0f) {
+                                    mv_dist = std::clamp(mv_dist * std::pow(0.9f, io.MouseWheel), 1.3f, 7.5f);
+                                }
+                            } else {
+                                ImGui::Dummy(vp_size);
+                            }
+                        }
+                    } else {
+                        ImGui::TextDisabled("Failed to decode %s", nsbmd_paths[static_cast<size_t>(mv_selected_idx)].c_str());
+                    }
+                }
+                ImGui::EndChild();
             }
             ImGui::End();
         }
@@ -1070,6 +1211,7 @@ int main(int argc, char** argv) {
     }
 
     audio_engine.shutdown_audio_device();
+    model_renderer.shutdown();
     sprite_bank.clear_textures();
     map_tex.destroy();
     terrain_tex.destroy();

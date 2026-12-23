@@ -19,12 +19,12 @@ All game assets (maps, tilesets, palettes, blueprints, sprites, 3D models, audio
   - [x] Ghidra project & ARM9 import (`tools/setup_ghidra.ps1`, `tools/ghidra_scripts/InitNdsArm9.java`): `ARM:LE:32:v5t` @ `0x02000000`, DS memory regions (`ITCM`, `DTCM`, `HW_IO`, `VRAM`, `OAM`, `MAIN_RAM_BSS_HEAP`), entry `_start @ 0x02000800`
   - [x] Auto-labeled **511 C++ classes**, **511 vtables**, and **2,458 unique virtual methods** (1,240 newly discovered) inside Ghidra (`tools/apply_ghidra_rtti.ps1`, `tools/ghidra_scripts/ApplyRttiVtables.java`)
   - [x] Reusable headless decompiler (`tools/decompile_refs.ps1`, `tools/ghidra_scripts/DecompileRefs.java`) & decoded map section dispatch (`TERR`/`EVNT`/`TRIG`/`MINE`/`MARK`) + `BP/Entities.ebp` record layout (Unit `0x7C` B, Structure `0x74` B, Collectible `0x70` B)
-- [ ] **Milestone 3 — Blueprints, Sprites, 3D Models & Audio**
+- [x] **Milestone 3 — Blueprints, Sprites, 3D Models & Audio**
   - [x] Decoded `LOC/*.lng` (`3,064` localized strings), `BP/Entities.ebp` (`551` blueprints: `90` units, `92` buildings, `27` projectiles, `342` collectibles with HP, cost, build time, range, speed, projectile ID, and sprite/model paths), and `BP/Factions.fbp` (`130` factions, 64 B each) (`tools/dump_blueprints.py`)
   - [x] Native C++ loaders (`src/data/game_data.*`, `src/map/map_loader.*`) for `LOC`, `Entities.ebp`, `Factions.fbp`, and `.map` `EVNT`/`!TRIG` — renders **4,216 pre-placed units/buildings**, **4,607 collectibles**, and **154 trigger zones** across all 122 maps, plus an interactive **Blueprints & Factions DB** window
   - [x] 2D LEGO sprite & animation renderer (`src/gfx/sprite_bank.*`): decodes all 4bpp linear `Sprites/*.NCBR` sheets with `Sprites/KingFaction.NCLR` 6-color team palettes, rendering Y-sorted animated minifigs & all 10 building types directly on maps + a floating **Sprite Sheet Viewer**
   - [x] Native SDAT audio engine (`src/audio/sdat_audio.*`): decodes & plays all **98 `STRM` music tracks** (planar PCM8/PCM16/IMA-ADPCM) and **237 `SWAV` sound effects** across 8 wave banks via SDL2 audio mixer + an **Audio Jukebox** window
-  - [ ] Decode & render 3D units (`Models/*.nsbmd` / `.nsbca`)
+  - [x] Native 3D `NSBMD` (`BMD0`/`MDL0`/`TEX0`/`SBC`) decoder & OpenGL FBO 3D renderer (`src/gfx/nsbmd.*`, `src/gfx/model_renderer.*`): decodes all **39 3D unit models** (`6,151` triangles, `39` textures), renders them both in an interactive **3D Model Viewer** and as isometric 3D units directly on the maps
 - [ ] **Milestone 4 — Playable Native RTS Simulation (`Battles::Sim`)**
   - Pathfinding (`AstarPlotter`), unit commands, combat, economy, spells, and mission scripts
 
@@ -55,8 +55,10 @@ lego-battles/
 │   ├── data/
 │   │   └── game_data.hpp/.cpp # LOC/*.lng, BP/Entities.ebp, and BP/Factions.fbp loaders
 │   ├── gfx/
-│   │   ├── nitro_gfx.hpp/.cpp  # NCLR palette & NCGR tile decoders
-│   │   └── sprite_bank.hpp/.cpp # 4bpp NCBR sprite sheet loader, team palettes & animations
+│   │   ├── model_renderer.hpp/.cpp # OpenGL FBO 3D orbit viewer & isometric map icon baker
+│   │   ├── nitro_gfx.hpp/.cpp      # NCLR palette & NCGR tile decoders
+│   │   ├── nsbmd.hpp/.cpp          # Nintendo DS BMD0 (MDL0/TEX0/SBC/GX DL) 3D model parser
+│   │   └── sprite_bank.hpp/.cpp    # 4bpp NCBR sprite sheet loader, team palettes & animations
 │   ├── map/
 │   │   └── map_loader.hpp/.cpp # MAPTERR, .tbp metatiles, EVNT/!TRIG/!MARK/!MINE loader & renderer
 │   └── main.cpp             # SDL2 + OpenGL + Dear ImGui application
@@ -124,7 +126,7 @@ You can also pass a custom ROM path, or run the headless 122-map verification te
 ```
 
 ### Viewer Controls
-- **Sidebar**: Filter and select any of the 122 maps, toggle Units & Buildings (`EVNT`), **2D LEGO Sprites** & **Animate**, Collectibles (`EVNT`), Trigger Zones (`!TRIG`), Markers (`!MARK`), Mines (`!MINE`), Tile Grid (`24×16`), Layer 0 Terrain / Layer 2 Continent overlays, the **Tileset Atlas**, the **Blueprints DB** browser, the **Sprite Sheet Viewer**, and the **Audio Jukebox** (play all 98 music tracks & 237 SFX live).
+- **Sidebar**: Filter and select any of the 122 maps, toggle Units & Buildings (`EVNT`), **2D LEGO Sprites** & **Animate**, Collectibles (`EVNT`), Trigger Zones (`!TRIG`), Markers (`!MARK`), Mines (`!MINE`), Tile Grid (`24×16`), Layer 0 Terrain / Layer 2 Continent overlays, the **Tileset Atlas**, the **Blueprints DB**, the **Sprite Sheet Viewer**, the **Audio Jukebox** (98 music tracks & 237 SFX), and the **3D Model Viewer** (orbit & inspect all 39 `.nsbmd` 3D units).
 - **Pan**: Drag with any mouse button, or use **WASD / Arrow keys**.
 - **Zoom**: **Mouse wheel** (zooms toward cursor) or the sidebar Zoom slider / `Fit Map` / `1:1 Pixels`.
 - **Fullscreen**: **`F11`** or **`Alt+Enter`** (`Esc` exits fullscreen, or closes the app when windowed).
