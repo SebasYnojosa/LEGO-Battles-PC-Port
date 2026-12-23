@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 cmake_policy(SET CMP0141 NEW)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
-project(lego_battles_pc LANGUAGES C CXX)
+project(lego_battles_pc VERSION 0.0.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -63,6 +63,17 @@ add_executable(lego_battles_pc
 )
 
 target_include_directories(lego_battles_pc PRIVATE src)
+target_compile_definitions(lego_battles_pc PRIVATE
+    LB_VERSION_STRING="${PROJECT_VERSION}"
+)
+if(WIN32)
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/version.rc.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/version.rc"
+        @ONLY
+    )
+    target_sources(lego_battles_pc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/version.rc")
+endif()
 target_link_libraries(lego_battles_pc PRIVATE
     SDL2::SDL2main
     SDL2::SDL2-static

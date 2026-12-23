@@ -427,6 +427,10 @@ int run_verify_all(const lb::NdsRom& rom) {
 
 } // namespace
 
+#ifndef LB_VERSION_STRING
+#define LB_VERSION_STRING "0.0.1"
+#endif
+
 int main(int argc, char** argv) {
     std::string rom_path;
     bool verify_all = false;
@@ -435,6 +439,9 @@ int main(int argc, char** argv) {
         std::string arg = argv[i];
         if (arg == "--verify-all") {
             verify_all = true;
+        } else if (arg == "--version" || arg == "-v") {
+            std::cout << "LEGO Battles PC Port v" << LB_VERSION_STRING << "\n";
+            return 0;
         } else {
             rom_path = arg;
         }
@@ -535,7 +542,7 @@ int main(int argc, char** argv) {
     }
 
     SDL_Window* window = SDL_CreateWindow(
-        "LEGO Battles PC Port - Debugger",
+        "LEGO Battles PC Port v" LB_VERSION_STRING " - Debugger",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         init_w, init_h,
         SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI
@@ -870,8 +877,8 @@ int main(int argc, char** argv) {
                 else if (was_maximized) new_flags |= SDL_WINDOW_MAXIMIZED;
 
                 const std::string new_title = enable_play
-                    ? ("LEGO Battles - " + current_map.stem)
-                    : std::string("LEGO Battles PC Port - Debugger");
+                    ? (std::string("LEGO Battles PC Port v" LB_VERSION_STRING " - ") + current_map.stem)
+                    : std::string("LEGO Battles PC Port v" LB_VERSION_STRING " - Debugger");
 
                 SDL_Window* new_win = SDL_CreateWindow(new_title.c_str(), cur_x, cur_y, cur_w, cur_h, new_flags);
                 if (new_win) {
@@ -1477,7 +1484,8 @@ int main(int argc, char** argv) {
         ImGui::PopStyleColor(2);
         ImGui::Separator();
 
-        ImGui::Text("ROM: %s (%s)", rom.title().c_str(), rom.game_code().c_str());
+        ImGui::Text("LEGO Battles PC Port v%s", LB_VERSION_STRING);
+        ImGui::TextDisabled("ROM: %s (%s)", rom.title().c_str(), rom.game_code().c_str());
         ImGui::TextDisabled("%.0f FPS | CPU %.2fms | Swap %.2fms", io.Framerate, last_cpu_ms, last_swap_ms);
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
         ImGui::TextWrapped("GPU: %s", gl_renderer.c_str());
