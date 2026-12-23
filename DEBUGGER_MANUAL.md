@@ -1,150 +1,156 @@
-# LEGO Battles PC Port — Debugger Manual
+# LEGO Battles Port para PC — Manual del Debugger
 
-The **LEGO Battles Debugger** (`lego_battles_pc.exe`) is a native C++20 inspection and development tool that reads every map, tileset, blueprint, 2D sprite sheet, 3D model, skeletal animation, music track, and sound effect **directly from your Nintendo DS `.nds` ROM** at runtime.
+El **LEGO Battles Debugger** (`lego_battles_pc.exe`) es una herramienta nativa en C++20 de inspección y desarrollo que lee todos los mapas, tilesets, blueprints, hojas de sprites 2D, modelos 3D, animaciones esqueléticas, pistas musicales y efectos de sonido **directamente desde tu ROM `.nds` de Nintendo DS** en tiempo de ejecución.
 
-In Milestone 4 and beyond, this same application will stay as the toggleable **Dev / Debugger mode** alongside the playable RTS game.
+A partir del Hito 4, esta misma aplicación se mantendrá como el modo **Desarrollador / Debugger** activable junto al juego RTS jugable.
 
 ---
 
-## 1. Launching the Debugger
+## 1. Cómo Iniciar el Debugger
 
-From the repository root:
+Desde la raíz del repositorio (o haciendo doble clic en `build\lego_battles_pc.exe` desde el Explorador de Windows):
 
 ```powershell
-# Launch with the default ROM in the repository folder
+# Iniciar detectando la ROM automáticamente (o abrir el selector de archivos de Windows si no encuentra ninguna)
 .\build\lego_battles_pc.exe
 
-# Launch with a specific .nds ROM file path
-.\build\lego_battles_pc.exe "C:\path\to\LEGO Battles.nds"
+# Iniciar con una ruta específica a una ROM .nds
+.\build\lego_battles_pc.exe "C:\ruta\a\LEGO Battles.nds"
 
-# Run the headless end-to-end verification suite (no window opens)
+# Ejecutar la verificación completa sin interfaz gráfica (no abre ventana)
 .\build\lego_battles_pc.exe --verify-all
 ```
 
-### What `--verify-all` checks
-Running with `--verify-all` tests every engine subsystem against the ROM and exits with code `0` if everything passes:
-- **ARM9 Nitro BLZ decompression** (`1,379,128` B @ `0x02000000`)
-- **All 122 maps** (terrain layers, metatiles, `125,346` auto-tiled trees with `0` unmapped misses, `828` connected walls, `19` bridges, `4,216` units/buildings, `4,607` collectibles, `154` trigger zones)
-- **Blueprints & localization** (`3,064` strings, `551` entities, `130` factions)
-- **2D sprites** (`346/346` `Sprites/*.NCBR` sheets + `KingFaction.NCLR`)
-- **Audio** (`98/98` `STRM` music tracks + `237` `SWAV` SFX waveforms)
-- **3D assets** (`39/39` `.nsbmd` models + `39/39` `.nsbca` skeletal animations)
+### Detección Automática de ROM y Selector de Archivos
+Al iniciar sin indicar una ruta por línea de comandos, el Debugger busca tu ROM en este orden:
+1. La ruta guardada en `rom_path.txt` (ubicado junto a `lego_battles_pc.exe`, ignorado por git).
+2. Cualquier archivo `.nds` en la carpeta actual, carpetas padre o en la carpeta del ejecutable.
+3. Si no encuentra ninguno, abre automáticamente un **Selector de Archivos de Windows** (`Select LEGO Battles Nintendo DS ROM (.nds)`). Al elegir una ROM válida de LEGO Battles, su ruta se guarda en `rom_path.txt` para que en futuros inicios se abra directamente sin volver a preguntar.
+
+### Qué verifica `--verify-all`
+Al ejecutar con `--verify-all`, se prueban todos los subsistemas del motor contra la ROM y el programa finaliza con código `0` si todo está correcto:
+- **Descompresión ARM9 Nitro BLZ** (`1,379,128` B @ `0x02000000`)
+- **Los 122 mapas** (capas de terreno, metatiles, `125,346` árboles con `0` fallos de tabla, `828` muros conectados, `19` puentes, `4,216` unidades/edificios, `4,607` coleccionables y `154` zonas trigger)
+- **Blueprints y localización** (`3,064` cadenas, `551` entidades, `130` facciones)
+- **Sprites 2D** (`346/346` hojas `Sprites/*.NCBR` + `KingFaction.NCLR`)
+- **Audio** (`98/98` pistas musicales `STRM` + `237` efectos de sonido `SWAV`)
+- **Recursos 3D** (`39/39` modelos `.nsbmd` + `39/39` animaciones esqueléticas `.nsbca`)
 
 ---
 
-## 2. Main Viewport & Navigation Controls
+## 2. Vista Principal y Controles de Navegación
 
-The right side of the window renders the currently selected map at crisp, pixel-accurate Nintendo DS resolution (`24×16` pixels per grid cell).
+El área principal a la derecha dibuja el mapa seleccionado con píxeles nítidos a resolución exacta de Nintendo DS (`24×16` píxeles por celda de la cuadrícula).
 
-| Input | Action |
+| Entrada | Acción |
 |---|---|
-| **Left / Middle / Right Drag** (on map) | Pan the camera |
-| **W / A / S / D** or **Arrow Keys** | Smooth keyboard camera pan |
-| **Mouse Wheel** | Zoom in/out (`0.25x` to `8.0x`) centered on the cursor |
-| **Hover mouse over any cell** | Highlight the cell in yellow and display all its data in the **Tile & Object Inspector** |
-| **`F11`** or **`Alt + Enter`** | Toggle borderless fullscreen |
-| **`Esc`** | Exit fullscreen (if fullscreen), or close the Debugger (if windowed) |
+| **Arrastrar con clic Izquierdo / Central / Derecho** (sobre el mapa) | Desplazar la cámara (Pan) |
+| **W / A / S / D** o **Flechas del teclado** | Desplazamiento suave de la cámara |
+| **Rueda del ratón** | Acercar o alejar (`0.25x` a `8.0x`) centrado en el cursor |
+| **Pasar el ratón sobre cualquier celda** | Resalta la celda en amarillo y muestra todos sus datos en el **Inspector de Tiles y Objetos** |
+| **`F11`** o **`Alt + Enter`** | Activar o desactivar pantalla completa sin bordes |
+| **`Esc`** | Salir de pantalla completa (si está activa) o cerrar el Debugger (en modo ventana) |
 
 ---
 
-## 3. Left Sidebar Reference
+## 3. Referencia de la Barra Lateral Izquierda
 
-### 3.1 ROM, Performance & Sync Header
-- **ROM**: Shows the Nintendo DS cartridge title and 4-character game code (`LEGO BATTLES (C5SE)`).
-- **FPS / CPU / Swap**: Live frame rate, CPU render time (`ms`), and OpenGL buffer-swap wait time (`ms`).
-- **GPU**: Active OpenGL graphics adapter (automatically requests the dedicated GPU on dual-GPU laptops).
-- **Sync Mode**:
-  - **Driver VSync** *(default)* — Smooth, stutter-free presentation through the GPU driver's vertical sync (recommended for Windows 11).
-  - **DWM Sync** — Disables driver VSync and synchronizes via Windows Desktop Window Manager (`DwmFlush`).
-  - **Uncapped** — Disables VSync completely for raw CPU/GPU benchmarking.
+### 3.1 Encabezado de ROM, Rendimiento y Sincronización
+- **ROM**: Muestra el título del cartucho de Nintendo DS y su código de 4 caracteres (`LEGO BATTLES (C5SE)`).
+- **FPS / CPU / Swap**: Fotogramas por segundo en vivo, tiempo de CPU por fotograma (`ms`) y tiempo de espera del intercambio de buffers OpenGL (`ms`).
+- **GPU**: Tarjeta gráfica OpenGL activa (en portátiles con GPU dual solicita automáticamente la GPU dedicada).
+- **Sync** *(modo de sincronización)*:
+  - **Driver VSync** *(predeterminado)* — Presentación fluida y sin tirones mediante el VSync del controlador gráfico (recomendado en Windows 11).
+  - **DWM Sync** — Desactiva el VSync del controlador y sincroniza mediante el Desktop Window Manager de Windows (`DwmFlush`).
+  - **Uncapped** — Desactiva el VSync por completo para pruebas de rendimiento bruto.
 
-### 3.2 Map Info & Camera Buttons
-- **Map / Size / Tileset**: Map stem (e.g. `ck1_1`), cell dimensions (`48×48`, `64×64`, or `96×96`), pixel dimensions, and active theme (`KingTileset`, `PirateTileset`, or `MarsTileset`).
-- **Counts**: Total `EVNT` units/buildings, collectibles, `!TRIG` trigger zones, auto-tiled trees/crystals, pre-placed walls, and `!MINE` resource spots.
-- **Zoom Slider**: Fine zoom adjustment (`0.25x`–`6.0x`).
-- **Fit Map**: Centers and scales the entire map to fit the viewport.
-- **1:1 Pixels**: Resets zoom to native `1.0x` DS pixel scale.
+### 3.2 Información del Mapa y Botones de Cámara
+- **Map**: Nombre interno del mapa (ej. `ck1_1`), tamaño en celdas (`48×48`, `64×64` o `96×96`) y tileset activo (`KingTileset`, `PirateTileset` o `MarsTileset`).
+- **Contadores**: Total de unidades/edificios `EVNT`, coleccionables, zonas `!TRIG`, árboles/cristales, muros precolocados y puntos de mina `!MINE`.
+- **Zoom**: Deslizador de ajuste fino (`0.25x`–`6.0x`).
+- **Fit Map**: Centra y ajusta todo el mapa dentro de la ventana.
+- **1:1 Pixels**: Restaura el zoom a escala nativa `1.0x` de Nintendo DS.
 
 ---
 
-## 4. Map Layers & Overlays
+## 4. Capas y Superposiciones del Mapa (`Map Layers & Overlays`)
 
-| Checkbox | What It Shows / Does |
+| Casilla (etiqueta en pantalla) | Función |
 |---|---|
-| **Trees / Crystals** | Toggles the RLE-decoded, 3×3 auto-tiled harvestable forest layer (`King` Pine Trees, `Pirate` Palm Trees, `Mars` Green Crystals). Turn off to inspect the underlying grass tiles revealed when Builders chop trees. |
-| **Walls & Bridges** | Toggles pre-placed team-colored LEGO **Walls** (`EVNT` 3-byte wall list, 4-neighbor auto-connected alternating Grey/Team studs) and **Bridges** (`role_cat == 17`, `3×2`/`6×2`/`9×2` or `2×3`/`2×6`/`2×9` LEGO bridge metatiles). |
-| **Units & Buildings (EVNT)** | Master toggle for all pre-placed armies, heroes, buildings, and neutral map props (ruins, shipwrecks, stone piles, alien pods). |
-| ↳ **2D LEGO Sprites** | Renders real decoded 2D sprites (`Sprites/*.NCBR`) and 1:1 DS-scale isometric 3D models (`Models/*.nsbmd` with black hardware-style edge outlines). Uncheck to show color-coded team circles/squares instead. |
-| ↳ **Animate** | Plays authentic idle/walk animations on both 2D units, 3D units (using ARM9 `0x02142864` idle clip ranges), and spinning/bouncing collectibles. |
-| ↳ **Unit Labels** | Draws each unit or building's localized English name next to it when zoomed in (`>= 0.75x`). |
-| **Collectibles (EVNT)** | Renders all pre-placed mission collectibles (`CastleItems` / `PiratesItems` / `MarsItems.NCBR`): spinning **Blue Studs** (slot 7), **Red Bricks** (slot 5), bouncing **Minikit Treasure Chests** (slot 6), **Gold Bricks** (slot 8), and campaign quest items (slots 0–3). |
-| **Triggers (`!TRIG`)** | Draws cyan rectangles for scripted campaign trigger zones (`TRIG <id>`), used by mission scripts to trigger cutscenes, ambushes, or objectives when units enter. |
-| **Markers (`!MARK`)** | Draws yellow dots (`M<group>`) marking scripted waypoint coordinates, patrol points, or spawn markers used by campaign AI and bridge endpoints. |
-| **Mines (`!MINE`)** | Draws cyan squares (`MINE<slot>`) marking valid **Brick Mine** placement locations on the map. |
-| **Tile Grid (`24x16`)** | Overlays the exact `24×16`-pixel simulation cell grid (visible when zoom `>= 0.5x`). |
-| **Terrain Overlay (`L0`)** | Tints every cell by its **Layer 0** terrain type: **Green** (`0` = Grass / walkable), **Grey/Brown** (`2` = Rocky dirt / walkable), **Blue** (`3` = Water / ships only), **Orange** (`5` = High plateau / cliff, impassable). |
-| **Continents (`L2`)** | Tints every cell by its **Layer 2** continent / island region ID, which the DS pathfinder and AI use to tell whether two tiles are reachable on foot or require a transport ship / bridge. |
+| **Trees / Crystals** | Activa o desactiva la capa de bosque recolectable decodificada en RLE con auto-tiling 3×3 (Pinos en Castle, Palmeras en Pirates, Cristales Verdes en Mars). Desactívala para ver el pasto base que queda al talarlos. |
+| **Walls & Bridges** | Activa o desactiva los **Muros LEGO** precolocados (lista de muros `EVNT`, conectados en 4 direcciones con bloques alternados Gris/Equipo) y los **Puentes** (`role_cat == 17`, metatiles LEGO de `3×2`/`6×2`/`9×2` o `2×3`/`2×6`/`2×9`). |
+| **Units & Bldgs** | Interruptor maestro para todos los ejércitos, héroes, edificios y estructuras neutrales precolocadas (ruinas, barcos encallados, montones de piedra, cápsulas alienígenas). |
+| ↳ **Sprites** | Dibuja los sprites 2D reales (`Sprites/*.NCBR`) y los modelos 3D isométricos a escala 1:1 de DS (`Models/*.nsbmd` con borde negro estilo hardware). Desactívala para mostrar círculos/cuadrados de colores por equipo. |
+| ↳ **Animate** | Reproduce las animaciones reales de reposo/movimiento en unidades 2D, unidades 3D (usando los clips Idle de ARM9 `0x02142864`) y los coleccionables giratorios/rebotantes. |
+| ↳ **Labels** | Muestra el nombre de cada unidad o edificio junto a él cuando el zoom es `>= 0.75x`. |
+| **Collectibles** | Dibuja todos los objetos coleccionables precolocados (`CastleItems` / `PiratesItems` / `MarsItems.NCBR`): **Studs Azules** giratorios (slot 7), **Ladrillos Rojos** (slot 5), **Cofres Minikit** rebotantes (slot 6), **Ladrillos Dorados** (slot 8) y objetos de misión (slots 0–3). |
+| **Triggers (`!TRIG`)** | Dibuja rectángulos cian para las zonas de disparo de eventos de campaña (`TRIG <id>`), usadas por los scripts de misión para activar diálogos, emboscadas u objetivos al entrar unidades. |
+| **Markers (`!MARK`)** | Dibuja puntos amarillos (`M<grupo>`) que marcan coordenadas de ruta, patrullas, puntos de aparición o extremos de puente usados por la IA y los scripts. |
+| **Mines (`!MINE`)** | Dibuja cuadrados cian (`MINE<slot>`) que indican las ubicaciones válidas donde se puede construir una **Mina de Ladrillos**. |
+| **Tile Grid (`24x16`)** | Superpone la cuadrícula exacta de celdas de simulación de `24×16` píxeles (visible con zoom `>= 0.5x`). |
+| **Terrain (`L0`)** | Colorea cada celda según su tipo de terreno de la **Capa 0**: **Verde** (`0` = Pasto / transitable), **Arena/Beige** (`2` = Tierra rocosa o puente / transitable), **Azul** (`3` = Agua / solo barcos), **Rojo/Naranja** (`5` = Acantilado o meseta alta / intransitable). |
+| **Continents (`L2`)** | Colorea cada celda según su ID de continente/isla de la **Capa 2**, usado por el pathfinding y la IA de DS para saber si dos puntos se conectan a pie o requieren barco de transporte / puente. |
 
 ---
 
-## 5. Tile & Object Inspector
+## 5. Inspector de Tiles y Objetos (`Tile & Object Inspector`)
 
-Hovering over any map cell updates the **Tile & Object Inspector** in real time:
-- **Cell & Metatile**: `(x, y)` grid coordinates, ground metatile ID, and whether it comes from the theme's **Base** table (`< 440`, `BP/*Tiles.tbp`) or the per-map **Detail** table (`>= 440`, `BP/DetailTiles_<map>.tbp`).
-- **Layers**:
-  - `L0 Terrain`: Ground terrain class (`0`, `2`, `3`, `5`).
-  - `L1 Flags`: 8-bit hex neighbor/cliff transition bitmask (`0x00`–`0xFF`) used by the tree auto-tiler and terrain checks.
-  - `L2 Cont`: Continent / landmass ID.
-- **Tree / Crystal**: Shown if the cell contains a harvestable tree/crystal, along with its computed auto-tile metatile ID.
-- **LEGO Wall**: Shown if a pre-placed wall occupies the cell (`Slot` = team color, `Grp` = EVNT group).
-- **Unit / Building / Bridge**: Shows display name, team slot (`0` Blue, `1` Red, `2` Neutral/Green, `3` Green), EVNT group, internal blueprint name, `HP`, `Cost`, `Attack Range`, and ROM asset path. Hovering any tile of a multi-cell Bridge inspects it.
-- **Collectible Item**: Shows the EVNT collectible slot (`#0`–`#8`), item type name, and EVNT group.
-
----
-
-## 6. Map Selector List
-
-At the bottom of the left sidebar is a searchable list of all **122 maps** in `Maps/*.map`. Type any substring into the filter box to narrow the list:
-- `ck` — Castle: King campaign (`ck1_1`–`ck3_4`)
-- `cw` — Castle: Wizard campaign (`cw1_1`–`cw3_4`)
-- `pp` — Pirates: Pirate campaign (`pp1_1`–`pp3_6`)
-- `pi` — Pirates: Imperial campaign (`pi1_1`–`pi3_6`)
-- `mh` — Mars: Space / Human campaign (`mh1_1`–`mh3_6`)
-- `ma` — Mars: Alien campaign (`ma1_1`–`ma3_6`)
-- `mp` — Free Play & Multiplayer maps (`mp01`–`mp30`)
-- `test1` — Unused developer test map
+Al pasar el cursor sobre cualquier celda del mapa, esta sección se actualiza en tiempo real:
+- **Cell / MT**: Coordenadas `(x, y)` de la celda, ID del metatile base y si proviene de la tabla **Base** del tema (`< 440`, `BP/*Tiles.tbp`) o de la tabla **Detail** propia del mapa (`>= 440`, `BP/DetailTiles_<mapa>.tbp`).
+- **Capas (`L0`, `L1`, `L2`)**:
+  - `L0`: Tipo de terreno (`0 Grass`, `2 Dirt`, `3 Water`, `5 Cliff`).
+  - `L1`: Máscara hexadecimal de 8 bits de vecinos/bordes de acantilado (`0x00`–`0xFF`) usada por el auto-tiler de árboles.
+  - `L2`: ID de continente o isla.
+- **Tree / Crystal**: Aparece si la celda tiene un árbol o cristal recolectable, mostrando su ID de metatile auto-calculado.
+- **LEGO Wall**: Aparece si hay un muro LEGO precolocado en la celda (`Slot` = color de equipo, `Grp` = grupo EVNT).
+- **Unidad / Edificio / Puente**: Muestra el nombre, slot de equipo (`0` Azul, `1` Rojo, `2` Neutral/Verde, `3` Verde), grupo EVNT, nombre interno del blueprint, `HP`, `Cost` (costo en ladrillos), `Rng` (alcance de ataque) y ruta del recurso en la ROM. Pasar el ratón sobre cualquier celda de un Puente multi-celda lo inspecciona.
+- **Item (Coleccionable)**: Muestra el número de slot del coleccionable (`#0`–`#8`), su tipo y grupo EVNT.
 
 ---
 
-## 7. Floating Asset & Debug Tools
+## 6. Selector de Mapas
 
-Five checkboxes in the sidebar open independent, resizable floating windows:
+En la parte inferior de la barra lateral aparece la lista filtrable de los **122 mapas** en `Maps/*.map`. Escribe cualquier texto para filtrar por campaña o prefijo:
+- `ck` — Castle: Campaña del Rey (`ck1_1`–`ck3_4`)
+- `cw` — Castle: Campaña del Mago (`cw1_1`–`cw3_4`)
+- `pp` — Pirates: Campaña Pirata (`pp1_1`–`pp3_6`)
+- `pi` — Pirates: Campaña Imperial (`pi1_1`–`pi3_6`)
+- `mh` — Mars: Campaña Espacial / Humana (`mh1_1`–`mh3_6`)
+- `ma` — Mars: Campaña Alienígena (`ma1_1`–`ma3_6`)
+- `mp` — Mapas de Juego Libre y Multijugador (`mp01`–`mp30`)
+- `test1` — Mapa de pruebas de los desarrolladores (sin usar en el juego final)
 
-### 7.1 Tileset Atlas (`8x8 NCGR`)
-Displays the raw decoded `128×512`-pixel `8×8` tile atlas (`1,024` tiles at `2x` scale) for the currently loaded map's theme (`KingTileset.NCGR`, `PirateTileset.NCGR`, or `MarsTileset.NCGR`), including terrain, trees, stumps, Fog of War clouds, bridges, and intact/damaged LEGO wall bricks.
+---
 
-### 7.2 Blueprints & Factions Database
-Live searchable browser for `BP/Entities.ebp` and `BP/Factions.fbp`:
-- **Search bar**: Filters both tabs simultaneously by internal name, localized display name, or asset path (e.g., `Dragon`, `Pirate`, `KCM01`, `CastleNeutral`).
-- **Entities (551) tab**: Lists every unit (2D & 3D), building, projectile, and collectible with ID, internal name, English name, kind, HP, brick cost, attack range, and sprite/model path.
-- **Factions (130) tab**: Expandable tree of all 130 campaign, skirmish, and neutral factions showing every blueprint ID in each faction's roster.
+## 7. Herramientas Flotantes de Depuración (`Debug Tools`)
 
-### 7.3 Sprite Sheet Viewer (`Sprites/*.NCBR`)
-Browse all **346** 2D LEGO sprite sheets in the ROM:
-- **Team Palette dropdown**: Live-recolor any 4bpp sheet using the 6 official team palettes from `Sprites/KingFaction.NCLR` (**Red**, **Blue**, **Green**, **Gold**, **Purple**, **White**).
-- **Filter box**: Search by filename (e.g. `k_hrm` for King Hero, `bld_mtd` for buildings & mounted units, `CastleItems` for collectibles, `Projectiles` for arrows/cannonballs/lasers).
+Las cinco casillas de **Debug Tools** abren ventanas flotantes independientes y redimensionables:
 
-### 7.4 Audio Jukebox (`Sound/sound_data.sdat`)
-Full native SDAT audio player:
-- **Music Tracks (98) tab**: Click any track to stream it immediately, view real-time playback progress (`MM:SS`), toggle **Loop**, adjust **Vol** (`0%`–`100%`), stop playback, or filter by name (`KING`, `PIRATE`, `MARS`, `BATTLE`, `VICTORY`, etc.).
-- **SFX Banks (237) tab**: Select any of the 8 `SWAR` wave banks and click any `SFX #` button to audition sound effects (multiple SFX mix simultaneously on top of music) with an independent **SFX Vol** slider.
+### 7.1 Atlas de Tileset (`Tileset Atlas`)
+Muestra el atlas completo de `128×512` píxeles (`1,024` tiles de `8×8` a escala `2x`) del tema del mapa actual (`KingTileset.NCGR`, `PirateTileset.NCGR` o `MarsTileset.NCGR`), incluyendo terreno, árboles, tocones, nubes de Niebla de Guerra, puentes y ladrillos de muros intactos y dañados.
 
-### 7.5 3D Model Viewer & Animation Player (`Models/*.nsbmd`)
-Interactive OpenGL 3D viewport for all **39** `.nsbmd` models and their paired `.nsbca` skeletal animations (real `Models/*.nsbmd` gameplay units are listed first; leftover root dev copies are sorted at the bottom):
-- **Orbit Camera**: **Left-drag** inside the 3D viewport to orbit around the model; **Mouse Wheel** to zoom in/out; click **Reset Cam** to restore the default angle.
-- **Moving the Window**: To prevent accidentally dragging the window while rotating a model, window dragging is locked unless you **hold `Ctrl`** while dragging the title bar.
-- **Team Dropdown**: Recolor the 3D model's team-accent palette slots across all 6 official faction colors (**Red**, **Blue**, **Green**, **Gold**, **Purple**, **White**).
-- **Display Toggles**: **Auto-Rotate**, **Lighting** (directional + ambient shading), and **Wireframe** (triangle mesh inspection).
-- **Animation Player** *(shown whenever a matching `.nsbca` exists)*:
-  - **Anim dropdown**: Switch between the model's exact ARM9 animation clips (**Idle**, **Move**, **Attack**, etc.) with their frame ranges.
-  - **Play / Pause**, **`<` / `>`** single-frame stepping, **Frame Scrubber slider**, and **Playback Speed** (`0.5x`, `1x`, `1.5x`, `2x`, based on the DS `30 FPS / frame_divisor` timing).
+### 7.2 Base de Datos de Blueprints y Facciones (`Blueprints DB`)
+Explorador con búsqueda en vivo para `BP/Entities.ebp` y `BP/Factions.fbp`:
+- **Barra de búsqueda**: Filtra ambas pestañas al instante por nombre interno, nombre mostrado o ruta de recurso (ej. `Dragon`, `Pirate`, `KCM01`, `CastleNeutral`).
+- **Pestaña `Entities (551)`**: Lista cada unidad (2D y 3D), edificio, proyectil y coleccionable con ID, nombre interno, nombre en pantalla, tipo, HP, costo, alcance y ruta de sprite/modelo.
+- **Pestaña `Factions (130)`**: Árbol desplegable de las 130 facciones de campaña, escaramuza y neutrales mostrando todas las unidades y edificios de cada roster.
+
+### 7.3 Visor de Hojas de Sprites (`Sprite Viewer`)
+Permite inspeccionar las **346** hojas de sprites 2D (`Sprites/*.NCBR`) de la ROM:
+- **Team Palette**: Recolorea cualquier hoja 4bpp en tiempo real usando las 6 paletas oficiales de `Sprites/KingFaction.NCLR` (**Red**, **Blue**, **Green**, **Gold**, **Purple**, **White**).
+- **Filtro**: Busca por nombre de archivo (ej. `k_hrm` para el Rey, `bld_mtd` para edificios y unidades montadas, `CastleItems` para coleccionables, `Projectiles` para flechas/balas de cañón/láseres).
+
+### 7.4 Rockola de Audio (`Audio Jukebox`)
+Reproductor nativo completo de `Sound/sound_data.sdat`:
+- **Pestaña `Music Tracks (98)`**: Haz clic en cualquier pista para reproducirla al instante, ver la barra de progreso (`MM:SS`), activar/desactivar **Loop**, ajustar el volumen **Vol** (`0%`–`100%`), detener la música o filtrar por nombre (`KING`, `PIRATE`, `MARS`, `BATTLE`, `VICTORY`, etc.).
+- **Pestaña `SFX Banks (237)`**: Elige cualquiera de los 8 bancos `SWAR` y pulsa cualquier botón `SFX #` para escuchar efectos de sonido (se mezclan simultáneamente sobre la música) con control independiente **SFX Vol**.
+
+### 7.5 Visor de Modelos 3D y Reproductor de Animaciones (`3D Model Viewer`)
+Visor OpenGL 3D interactivo para los **39** modelos `.nsbmd` y sus animaciones esqueléticas `.nsbca` (los modelos reales de `Models/*.nsbmd` aparecen primero; las copias sobrantes de desarrollo en la raíz aparecen al final):
+- **Cámara orbital**: **Clic izquierdo y arrastrar** dentro del área 3D para rotar el modelo; **Rueda del ratón** para acercar/alejar; botón **Reset Cam** para restablecer la vista.
+- **Mover la ventana**: Para evitar mover la ventana accidentalmente al rotar el modelo, el arrastre de ventana está bloqueado salvo que **mantengas presionado `Ctrl`** mientras arrastras la barra de título.
+- **Selector `Team`**: Cambia los colores de acento del modelo 3D entre las 6 facciones oficiales (**Red**, **Blue**, **Green**, **Gold**, **Purple**, **White**).
+- **Opciones visuales**: **Auto-Rotate** (giro automático), **Lighting** (iluminación direccional + ambiental) y **Wireframe** (malla de triángulos).
+- **Reproductor de Animaciones** *(visible cuando el modelo tiene `.nsbca`)*:
+  - **Selector `Anim`**: Cambia entre los clips exactos de ARM9 del modelo (**Idle**, **Move**, **Attack**, etc.) junto con su rango de fotogramas.
+  - **Play / Pause**, botones **`<` / `>`** para avanzar o retroceder un solo fotograma, deslizador de fotograma (`Fr`) y selector de **Velocidad** (`0.5x`, `1x`, `1.5x`, `2x`, basado en la cadencia original de DS `30 FPS / frame_divisor`).

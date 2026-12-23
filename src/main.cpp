@@ -17,6 +17,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <commdlg.h>
 #include <dwmapi.h>
 extern "C" {
 __declspec(dllexport) unsigned long NvOptimusEnablement = 0x00000001;
@@ -34,6 +35,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -72,20 +74,112 @@ struct GlTexture {
     }
 };
 
+std::string u8_to_str(const std::u8string& s) {
+    return std::string(reinterpret_cast<const char*>(s.data()), s.size());
+}
+
+std::filesystem::path str_to_path(const std::string& s) {
+    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+}
+
+std::filesystem::path get_exe_dir() {
+    namespace fs = std::filesystem;
+#ifdef _WIN32
+    wchar_t buf[MAX_PATH * 4]{};
+    const DWORD len = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
+    if (len > 0 && len < std::size(buf)) {
+        return fs::path(buf).parent_path();
+    }
+#endif
+    std::error_code ec;
+    return fs::current_path(ec);
+}
+
+std::filesystem::path get_rom_config_path() {
+    return get_exe_dir() / "rom_path.txt";
+}
+
+std::string load_saved_rom_path() {
+    namespace fs = std::filesystem;
+    std::ifstream f(get_rom_config_path(), std::ios::binary);
+    if (!f) return {};
+    std::string line;
+    std::getline(f, line);
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' ')) {
+        line.pop_back();
+    }
+    std::error_code ec;
+    if (!line.empty() && fs::is_regular_file(str_to_path(line), ec)) {
+        return line;
+    }
+    return {};
+}
+
+void save_rom_path(const std::string& rom_path) {
+    std::ofstream f(get_rom_config_path(), std::ios::binary | std::ios::trunc);
+    if (f) {
+        f << rom_path << "\n";
+    }
+}
+
 std::string find_default_rom() {
     namespace fs = std::filesystem;
-    const std::vector<std::string> search_dirs = {".", "..", "../.."};
+
+    // 1. Check remembered ROM path from rom_path.txt next to executable
+    if (std::string saved = load_saved_rom_path(); !saved.empty()) {
+        return saved;
+    }
+
+    // 2. Auto-detect any .nds file in working dir, parent dirs, or executable dir
+    const fs::path exe_dir = get_exe_dir();
+    const std::vector<fs::path> search_dirs = {
+        fs::path("."), fs::path(".."), fs::path("../.."), exe_dir, exe_dir.parent_path()
+    };
     for (const auto& dir : search_dirs) {
         std::error_code ec;
-        if (!fs::exists(dir, ec)) continue;
+        if (dir.empty() || !fs::exists(dir, ec)) continue;
         for (const auto& entry : fs::directory_iterator(dir, ec)) {
-            if (entry.is_regular_file() && entry.path().extension() == ".nds") {
-                return entry.path().string();
+            if (!entry.is_regular_file(ec)) continue;
+            std::string ext = u8_to_str(entry.path().extension().u8string());
+            for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (ext == ".nds") {
+                return u8_to_str(entry.path().u8string());
             }
         }
     }
-    return "LEGO Battles (USA) (En,Fr,Es).nds";
+    return {};
 }
+
+#ifdef _WIN32
+std::string pick_rom_file_dialog() {
+    wchar_t file_buf[4096]{};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFilter = L"Nintendo DS ROM (*.nds)\0*.nds\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = file_buf;
+    ofn.nMaxFile = static_cast<DWORD>(std::size(file_buf));
+    ofn.lpstrTitle = L"Select LEGO Battles Nintendo DS ROM (.nds)";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&ofn)) {
+        return {};
+    }
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, file_buf, -1, nullptr, 0, nullptr, nullptr);
+    if (needed <= 1) return {};
+    std::string out(static_cast<size_t>(needed - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, file_buf, -1, out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+void show_error_dialog(const std::string& title, const std::string& msg) {
+    auto to_wide = [](const std::string& s) {
+        const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+        std::wstring w(n > 1 ? static_cast<size_t>(n - 1) : 0, L'\0');
+        if (n > 1) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), n);
+        return w;
+    };
+    MessageBoxW(nullptr, to_wide(msg).c_str(), to_wide(title).c_str(), MB_OK | MB_ICONERROR);
+}
+#endif
 
 // Zero-allocation case-insensitive substring match
 bool contains_ci(std::string_view haystack, std::string_view needle) {
@@ -345,14 +439,51 @@ int main(int argc, char** argv) {
         }
     }
 
+    bool rom_from_cli = !rom_path.empty();
     if (rom_path.empty()) {
         rom_path = find_default_rom();
     }
 
     lb::NdsRom rom;
     std::string err;
-    if (!rom.open(rom_path, &err)) {
-        std::cerr << "Error opening ROM: " << err << "\n";
+    auto is_valid_lego_battles_rom = [&](const lb::NdsRom& r) {
+        return r.exists("BP/Entities.ebp") && r.exists("BP/Factions.fbp") && !r.list_prefix("Maps/").empty();
+    };
+
+    bool rom_loaded = false;
+    if (!rom_path.empty() && rom.open(rom_path, &err) && is_valid_lego_battles_rom(rom)) {
+        rom_loaded = true;
+    }
+
+#ifdef _WIN32
+    if (!rom_loaded && !verify_all) {
+        if (rom_from_cli) {
+            show_error_dialog("LEGO Battles — Invalid ROM",
+                              "Could not load a valid LEGO Battles ROM from:\n" + rom_path +
+                              (err.empty() ? "\n\nPlease select your LEGO Battles (.nds) ROM." : ("\n\n" + err)));
+        }
+        while (!rom_loaded) {
+            const std::string picked = pick_rom_file_dialog();
+            if (picked.empty()) {
+                return 0; // User cancelled the file picker
+            }
+            err.clear();
+            if (rom.open(picked, &err) && is_valid_lego_battles_rom(rom)) {
+                rom_path = picked;
+                save_rom_path(rom_path);
+                rom_loaded = true;
+            } else {
+                const std::string detail = err.empty()
+                    ? "The selected file is not a valid LEGO Battles Nintendo DS ROM."
+                    : err;
+                show_error_dialog("LEGO Battles — Invalid ROM", detail + "\n\nPlease select a valid LEGO Battles (.nds) ROM.");
+            }
+        }
+    }
+#endif
+
+    if (!rom_loaded) {
+        std::cerr << "Error opening ROM: " << (err.empty() ? "No valid LEGO Battles .nds ROM found" : err) << "\n";
         return 1;
     }
 

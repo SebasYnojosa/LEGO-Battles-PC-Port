@@ -2,6 +2,7 @@
 *.nds
 extracted/
 *.sav
+rom_path.txt
 
 # Build directories & IDE files
 build/

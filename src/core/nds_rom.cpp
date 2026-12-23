@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <queue>
 
@@ -38,7 +39,8 @@ std::string NdsRom::normalize_key(const std::string& path) {
 }
 
 bool NdsRom::open(const std::string& rom_path, std::string* err) {
-    std::ifstream f(rom_path, std::ios::binary | std::ios::ate);
+    const std::u8string u8_path(reinterpret_cast<const char8_t*>(rom_path.data()), rom_path.size());
+    std::ifstream f(std::filesystem::path(u8_path), std::ios::binary | std::ios::ate);
     if (!f) {
         if (err) *err = "Failed to open ROM file: " + rom_path;
         return false;

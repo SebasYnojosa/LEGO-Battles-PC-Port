@@ -1,94 +1,95 @@
-# LEGO Battles — Native PC Port (WIP)
+# LEGO Battles — Port Nativo para PC (En desarrollo)
 
-A decomp-guided native C++20 PC port of **LEGO Battles** (Nintendo DS, USA `C5SE`).
+Un port nativo para PC en C++20 guiado por descompilación de **LEGO Battles** (Nintendo DS, USA `C5SE`).
 
-All game assets (maps, tilesets, palettes, blueprints, sprites, 3D models, audio) are loaded **directly at runtime from your own `.nds` ROM** — no copyrighted ROM data or extracted assets are stored in this repository.
-
----
-
-## Current Status & Roadmap
-
-- [x] **Milestone 1 — Core Loaders & Interactive Native Debugger**
-  - Direct `.nds` ROM / NitroFS reader (`src/core/nds_rom.*`)
-  - `PMOC` compression decoder (chunked Nintendo LZ11 + raw uncompressed chunks) (`src/core/pmoc.*`)
-  - Nitro `NCLR` (`RLCN`/`TTLP`) palette & `NCGR` (`RGCN`/`RAHC`) character graphics decoders (`src/gfx/nitro_gfx.*`)
-  - `Maps/*.map` (`MAPTERR` … `RRET` … `!MARK`/`!MINE`) and `.tbp` 3×2 metatile loader (`src/map/map_loader.*`)
-  - Native Windows SDL2 + OpenGL + Dear ImGui **Debugger** & Tile Inspector verified across **all 122 maps**
-- [x] **Milestone 2 — ARM9 Reverse Engineering (Ghidra + RTTI)**
-  - [x] Automated ARM9 C++ RTTI scanner (`tools/scan_rtti.py`): recovered **512 classes**, **511 vtables**, and **3,828 virtual method slots**
-  - [x] Ghidra project & ARM9 import (`tools/setup_ghidra.ps1`, `tools/ghidra_scripts/InitNdsArm9.java`): `ARM:LE:32:v5t` @ `0x02000000`, DS memory regions (`ITCM`, `DTCM`, `HW_IO`, `VRAM`, `OAM`, `MAIN_RAM_BSS_HEAP`), entry `_start @ 0x02000800`
-  - [x] Auto-labeled **511 C++ classes**, **511 vtables**, and **2,458 unique virtual methods** (1,240 newly discovered) inside Ghidra (`tools/apply_ghidra_rtti.ps1`, `tools/ghidra_scripts/ApplyRttiVtables.java`)
-  - [x] Reusable headless decompiler (`tools/decompile_refs.ps1`, `tools/ghidra_scripts/DecompileRefs.java`) & decoded map section dispatch (`TERR`/`EVNT`/`TRIG`/`MINE`/`MARK`) + `BP/Entities.ebp` record layout (Unit `0x7C` B, Structure `0x74` B, Collectible `0x70` B)
-- [x] **Milestone 3 — Blueprints, Sprites, 3D Models & Audio**
-  - [x] Decoded `LOC/*.lng` (`3,064` localized strings), `BP/Entities.ebp` (`551` blueprints: `90` units, `92` buildings, `27` projectiles, `342` collectibles with HP, cost, build time, range, speed, projectile ID, and sprite/model paths), and `BP/Factions.fbp` (`130` factions, 64 B each) (`tools/dump_blueprints.py`)
-  - [x] Native C++ loaders (`src/data/game_data.*`, `src/map/map_loader.*`) for `LOC`, `Entities.ebp`, `Factions.fbp`, ARM9 Nitro BLZ tile tables (`NdsRom::read_arm9_decompressed`), and `.map` `EVNT`/`!TRIG`/RLE trees — renders **125,346 auto-tiled trees/crystals**, **828 connected team-colored LEGO walls**, **4,216 pre-placed units/buildings** (including neutral map props), **4,607 collectibles**, and **154 trigger zones** across all 122 maps, plus an interactive **Blueprints & Factions DB** window
-  - [x] 2D LEGO sprite & animation renderer (`src/gfx/sprite_bank.*`): decodes all 4bpp linear `Sprites/*.NCBR` sheets with `Sprites/KingFaction.NCLR` 6-color team palettes, rendering Y-sorted animated minifigs, all 10 building types, and animated collectibles (`CastleItems`/`PiratesItems`/`MarsItems.NCBR`: Red/Blue/Gold Bricks, Minikit canisters, Treasure Chests, and quest items) directly on maps + a floating **Sprite Sheet Viewer**
-  - [x] Native SDAT audio engine (`src/audio/sdat_audio.*`): decodes & plays all **98 `STRM` music tracks** (planar PCM8/PCM16/IMA-ADPCM) and **237 `SWAV` sound effects** across 8 wave banks via SDL2 audio mixer + an **Audio Jukebox** window
-  - [x] Native 3D `NSBMD` (`BMD0`/`MDL0`/`TEX0`/`SBC`) & `NSBCA` (`BCA0`/`JNT0`) skeletal animation engine + OpenGL FBO renderer (`src/gfx/nsbmd.*`, `src/gfx/nsbca.*`, `src/gfx/model_renderer.*`): decodes all **39 3D unit models** (`6,151` triangles, `39` textures) and **39 skeletal animations** (`Idle`/`Move`/`Attack` clips from ARM9 `0x02142864`) with authentic `KingFaction.NCLR` 6-color team palette recoloring, an interactive **3D Model Viewer & Animation Player**, and live animated isometric 3D units on the maps
-- [ ] **Milestone 4 — Playable Native RTS Simulation (`Battles::Sim`)**
-  - Pathfinding (`AstarPlotter`), unit commands, combat, economy, spells, and mission scripts
+Todos los recursos del juego (mapas, tilesets, paletas, blueprints, sprites, modelos 3D y audio) se cargan **directamente en tiempo de ejecución desde tu propia ROM `.nds`** — en este repositorio no se almacena ningún dato con derechos de autor ni recursos extraídos de la ROM.
 
 ---
 
-## How It Works
+## Estado Actual y Hoja de Ruta
 
-1. **Direct ROM Loading**: At startup, `lego_battles_pc.exe` locates your `.nds` file, parses the Nintendo DS FNT/FAT tables in memory, and reads NitroFS files on demand without needing pre-extracted files on disk.
-2. **`PMOC` Decompression**: Nearly 2,200 assets (`.ncgr`, `.ncbr`, `.map`, `.tbp`, `.ebp`, `.fbp`, `.abp`) are wrapped in Hellbent Games' `PMOC` container: a header followed by 4 KB chunks compressed with standard Nintendo LZ11 (`0x11`), or stored raw when a chunk's signed 32-bit size is negative.
-3. **Map & Metatile Rendering**:
-   - Each `.map` (`MAPTERR`) defines a `48×48`, `64×64`, or `96×96` grid with 3 byte layers (terrain type, neighbor/passability flags, continent ID), an RLE-encoded **tree/crystal layer** (`(skip, count)` pairs), a `u16` metatile grid, and `EVNT`/`!TRIG`/`!MARK`/`!MINE` object sections (including pre-placed **LEGO Walls**).
-   - Every map cell renders a **3×2 grid of 8×8 NDS BG tiles (`24×16` pixels)** with H/V flip flags.
-   - Metatile IDs `< 440` look up into the theme's base table (`BP/KingTiles.tbp`, `BP/PirateTiles.tbp`, or `BP/MarsTiles.tbp`); IDs `>= 440` look up into the map's per-level detail table (`BP/DetailTiles_<map>.tbp`).
-   - Trees (Pine Trees, Palm Trees, Mars Crystals) are auto-tiled using the exact 3×3 neighborhood hash & lookup tables decompressed at runtime from ARM9 (`FUN_020a3fc0` / `FUN_020a41e4`); pre-placed LEGO Walls (`FUN_0205dfe0` / `FUN_02034b44`) and Bridges (`FUN_0200d8a8`, metatiles `0xD0`/`0xD1`/`0xD5`/`0xDA` + `slot * 15`) are composited directly onto the tilemap in team colors.
+- [x] **Hito 1 — Cargadores Base y Debugger Nativo Interactivo**
+  - Lector directo de ROM `.nds` / NitroFS (`src/core/nds_rom.*`)
+  - Decodificador de compresión `PMOC` (Nintendo LZ11 por bloques + bloques sin comprimir) (`src/core/pmoc.*`)
+  - Decodificadores de paletas Nitro `NCLR` (`RLCN`/`TTLP`) y gráficos de tiles `NCGR` (`RGCN`/`RAHC`) (`src/gfx/nitro_gfx.*`)
+  - Cargador de mapas `Maps/*.map` (`MAPTERR` … `RRET` … `!MARK`/`!MINE`) y metatiles 3×2 `.tbp` (`src/map/map_loader.*`)
+  - **Debugger** e Inspector de Tiles nativo para Windows en SDL2 + OpenGL + Dear ImGui verificado en **los 122 mapas**
+- [x] **Hito 2 — Ingeniería Inversa de ARM9 (Ghidra + RTTI)**
+  - [x] Escáner automatizado de RTTI de C++ en ARM9 (`tools/scan_rtti.py`): recuperadas **512 clases**, **511 vtables** y **3,828 slots de métodos virtuales**
+  - [x] Proyecto de Ghidra e importación de ARM9 (`tools/setup_ghidra.ps1`, `tools/ghidra_scripts/InitNdsArm9.java`): `ARM:LE:32:v5t` @ `0x02000000`, regiones de memoria de DS (`ITCM`, `DTCM`, `HW_IO`, `VRAM`, `OAM`, `MAIN_RAM_BSS_HEAP`), punto de entrada `_start @ 0x02000800`
+  - [x] Etiquetado automático de **511 clases de C++**, **511 vtables** y **2,458 métodos virtuales únicos** (1,240 recién descubiertos) dentro de Ghidra (`tools/apply_ghidra_rtti.ps1`, `tools/ghidra_scripts/ApplyRttiVtables.java`)
+  - [x] Descompilador headless reutilizable (`tools/decompile_refs.ps1`, `tools/ghidra_scripts/DecompileRefs.java`) y decodificación del despachador de secciones de mapa (`TERR`/`EVNT`/`TRIG`/`MINE`/`MARK`) + estructura de registros de `BP/Entities.ebp` (Unidad `0x7C` B, Estructura `0x74` B, Coleccionable `0x70` B)
+- [x] **Hito 3 — Blueprints, Sprites, Modelos 3D y Audio**
+  - [x] Decodificación de `LOC/*.lng` (`3,064` cadenas localizadas), `BP/Entities.ebp` (`551` blueprints: `90` unidades, `92` edificios, `27` proyectiles y `342` coleccionables con HP, costo, tiempo de construcción, alcance, velocidad, ID de proyectil y rutas de sprite/modelo) y `BP/Factions.fbp` (`130` facciones de 64 B cada una) (`tools/dump_blueprints.py`)
+  - [x] Cargadores nativos en C++ (`src/data/game_data.*`, `src/map/map_loader.*`) para `LOC`, `Entities.ebp`, `Factions.fbp`, tablas de tiles ARM9 comprimidas con Nitro BLZ (`NdsRom::read_arm9_decompressed`) y secciones `.map` `EVNT`/`!TRIG`/árboles RLE — renderiza **125,346 árboles/cristales con auto-tiling**, **828 muros LEGO conectados por color de equipo**, **19 puentes precolocados**, **4,216 unidades/edificios** (incluidos elementos neutrales del mapa), **4,607 coleccionables** y **154 zonas trigger** en los 122 mapas, además de una ventana interactiva de **Base de Datos de Blueprints y Facciones**
+  - [x] Renderizador de sprites 2D y animaciones LEGO (`src/gfx/sprite_bank.*`): decodifica todas las hojas lineales de 4bpp `Sprites/*.NCBR` con las 6 paletas de equipo de `Sprites/KingFaction.NCLR`, renderizando minifiguras animadas ordenadas en Y, los 10 tipos de edificios y coleccionables animados (`CastleItems`/`PiratesItems`/`MarsItems.NCBR`: ladrillos rojos/azules/dorados, Minikits, cofres del tesoro y objetos de misión) directamente en los mapas + un **Visor de Hojas de Sprites** flotante
+  - [x] Motor de audio SDAT nativo (`src/audio/sdat_audio.*`): decodifica y reproduce las **98 pistas de música `STRM`** (PCM8/PCM16/IMA-ADPCM planar) y **237 efectos de sonido `SWAV`** distribuidos en 8 bancos de ondas mediante mezclador SDL2 + una ventana de **Rockola de Audio (Audio Jukebox)**
+  - [x] Motor nativo 3D `NSBMD` (`BMD0`/`MDL0`/`TEX0`/`SBC`) y animaciones esqueléticas `NSBCA` (`BCA0`/`JNT0`) + renderizador OpenGL FBO (`src/gfx/nsbmd.*`, `src/gfx/nsbca.*`, `src/gfx/model_renderer.*`): decodifica los **39 modelos 3D** (`6,151` triángulos, `39` texturas) y **39 animaciones esqueléticas** (clips `Idle`/`Move`/`Attack` desde ARM9 `0x02142864`) con recoloreado auténtico de los 6 equipos desde `KingFaction.NCLR`, un **Visor de Modelos 3D y Reproductor de Animaciones** interactivo, y unidades 3D isométricas animadas a escala 1:1 de DS en los mapas
+- [ ] **Hito 4 — Simulación RTS Nativa Jugable (`Battles::Sim`)**
+  - Búsqueda de caminos (`AstarPlotter`), órdenes de unidades, combate, economía, hechizos y scripts de misión
 
 ---
 
-## Project Structure
+## Cómo Funciona
+
+1. **Carga Directa desde la ROM**: Al iniciar, `lego_battles_pc.exe` localiza tu archivo `.nds` (o abre un selector de archivos de Windows), analiza las tablas FNT/FAT de Nintendo DS en memoria y lee los archivos de NitroFS bajo demanda sin necesidad de tener archivos extraídos en disco.
+2. **Descompresión `PMOC`**: Casi 2,200 recursos (`.ncgr`, `.ncbr`, `.map`, `.tbp`, `.ebp`, `.fbp`, `.abp`) están envueltos en el contenedor `PMOC` de Hellbent Games: una cabecera seguida de bloques de 4 KB comprimidos con Nintendo LZ11 estándar (`0x11`), o almacenados sin comprimir cuando el tamaño con signo de 32 bits del bloque es negativo.
+3. **Renderizado de Mapas y Metatiles**:
+   - Cada archivo `.map` (`MAPTERR`) define una cuadrícula de `48×48`, `64×64` o `96×96` celdas con 3 capas de bytes (tipo de terreno, máscara de vecinos/pasabilidad, ID de continente), una **capa de árboles/cristales** codificada en RLE (pares `(saltar, cantidad)`), una cuadrícula de metatiles `u16` y secciones de objetos `EVNT`/`!TRIG`/`!MARK`/`!MINE` (incluidos **Muros LEGO** precolocados).
+   - Cada celda del mapa dibuja una **cuadrícula de 3×2 tiles BG de NDS de 8×8 (`24×16` píxeles)** con banderas de volteo H/V.
+   - Los IDs de metatile `< 440` consultan la tabla base del tema (`BP/KingTiles.tbp`, `BP/PirateTiles.tbp` o `BP/MarsTiles.tbp`); los IDs `>= 440` consultan la tabla de detalles propia del mapa (`BP/DetailTiles_<mapa>.tbp`).
+   - Los árboles (Pinos, Palmeras, Cristales de Marte) se auto-conectan usando el hash de vecindad 3×3 y las tablas descomprimidas en tiempo de ejecución desde ARM9 (`FUN_020a3fc0` / `FUN_020a41e4`); los Muros LEGO (`FUN_0205dfe0` / `FUN_02034b44`) y los Puentes (`FUN_0200d8a8`, metatiles `0xD0`/`0xD1`/`0xD5`/`0xDA` + `slot * 15`) se componen directamente sobre el mapa con sus colores de equipo.
+
+---
+
+## Estructura del Proyecto
 
 ```text
 lego-battles/
-├── CMakeLists.txt           # C++20 build (auto-fetches SDL2 + Dear ImGui)
+├── CMakeLists.txt           # Compilación C++20 (descarga SDL2 y Dear ImGui automáticamente)
+├── DEBUGGER_MANUAL.md       # Manual completo de usuario del Debugger
 ├── src/
 │   ├── audio/
-│   │   └── sdat_audio.hpp/.cpp # SDAT (STRM music & SWAR/SWAV IMA-ADPCM SFX) decoder & SDL2 mixer
+│   │   └── sdat_audio.hpp/.cpp # Decodificador SDAT (música STRM y SFX SWAR/SWAV IMA-ADPCM) y mezclador SDL2
 │   ├── core/
-│   │   ├── nds_rom.hpp/.cpp # NDS header & NitroFS reader
-│   │   └── pmoc.hpp/.cpp    # PMOC & Nintendo LZ11 decompressor
+│   │   ├── nds_rom.hpp/.cpp # Lector de cabecera NDS, NitroFS y descompresión ARM9 BLZ
+│   │   └── pmoc.hpp/.cpp    # Descompresor PMOC y Nintendo LZ11
 │   ├── data/
-│   │   └── game_data.hpp/.cpp # LOC/*.lng, BP/Entities.ebp, and BP/Factions.fbp loaders
+│   │   └── game_data.hpp/.cpp # Cargadores de LOC/*.lng, BP/Entities.ebp y BP/Factions.fbp
 │   ├── gfx/
-│   │   ├── model_renderer.hpp/.cpp # OpenGL FBO 3D orbit viewer & animated isometric map icon baker
-│   │   ├── nitro_gfx.hpp/.cpp      # NCLR palette & NCGR tile decoders
-│   │   ├── nsbca.hpp/.cpp          # Nintendo DS BCA0/JNT0 3D skeletal animation & ARM9 clip decoder
-│   │   ├── nsbmd.hpp/.cpp          # Nintendo DS BMD0 (MDL0/TEX0/SBC/GX DL) 3D model parser & rigger
-│   │   └── sprite_bank.hpp/.cpp    # 4bpp NCBR sprite sheet loader, team palettes & animations
+│   │   ├── model_renderer.hpp/.cpp # Visor orbital 3D OpenGL FBO y renderizador isométrico para mapas
+│   │   ├── nitro_gfx.hpp/.cpp      # Decodificadores de paletas NCLR y tiles NCGR
+│   │   ├── nsbca.hpp/.cpp          # Decodificador de animaciones esqueléticas BCA0/JNT0 y clips ARM9
+│   │   ├── nsbmd.hpp/.cpp          # Analizador 3D Nintendo DS BMD0 (MDL0/TEX0/SBC/GX DL)
+│   │   └── sprite_bank.hpp/.cpp    # Cargador de sprites NCBR 4bpp, paletas de equipo y animaciones
 │   ├── map/
-│   │   └── map_loader.hpp/.cpp # MAPTERR, .tbp metatiles, EVNT/!TRIG/!MARK/!MINE loader & renderer
-│   └── main.cpp             # SDL2 + OpenGL + Dear ImGui application
+│   │   └── map_loader.hpp/.cpp # Cargador y renderizador de MAPTERR, .tbp, árboles, muros, puentes y EVNT
+│   └── main.cpp             # Aplicación principal SDL2 + OpenGL + Dear ImGui
 └── tools/
-    ├── build.ps1            # Windows MSVC + CMake + Ninja build helper
-    ├── unpack_nds.ps1       # Extracts NitroFS, ARM9/ARM7, and overlays for RE
-    ├── scan_rtti.py         # Scans decompressed ARM9 for C++ RTTI & vtables
-    ├── dump_blueprints.py   # Decodes LOC/*.lng, BP/Entities.ebp, and BP/Factions.fbp
-    ├── setup_ghidra.ps1     # Imports arm9_decomp.bin into Ghidra and runs auto-analysis
-    ├── apply_ghidra_rtti.ps1 # Applies RTTI classes, vtables, and virtual methods to Ghidra
-    ├── decompile_refs.ps1   # Headlessly decompiles functions by string, symbol, or address
+    ├── build.ps1            # Script de compilación en Windows (MSVC + CMake + Ninja)
+    ├── unpack_nds.ps1       # Extrae NitroFS, ARM9/ARM7 y overlays para ingeniería inversa
+    ├── scan_rtti.py         # Escanea ARM9 descomprimido en busca de RTTI y vtables de C++
+    ├── dump_blueprints.py   # Volcado de cadenas LOC, 551 entidades y 130 facciones
+    ├── setup_ghidra.ps1     # Crea el proyecto en Ghidra e importa arm9_decomp.bin
+    ├── apply_ghidra_rtti.ps1 # Aplica clases RTTI, vtables y métodos virtuales en Ghidra
+    ├── decompile_refs.ps1   # Descompila funciones en modo headless por cadena, símbolo o dirección
     └── ghidra_scripts/
-        ├── InitNdsArm9.java       # Configures NDS memory regions & _start @ 0x02000800
-        ├── ApplyRttiVtables.java  # Labels 511 C++ classes, vtables, and 2,458 virtual methods
-        └── DecompileRefs.java     # Dumps Ghidra C pseudocode for queried references/addresses
+        ├── InitNdsArm9.java       # Configura regiones de memoria NDS y _start @ 0x02000800
+        ├── ApplyRttiVtables.java  # Etiqueta 511 clases C++, vtables y 2,458 métodos virtuales
+        └── DecompileRefs.java     # Genera pseudocódigo C desde Ghidra para las consultas indicadas
 ```
 
 ---
 
-## Prerequisites (Windows)
+## Requisitos Previos (Windows)
 
-- **Visual Studio 2022 Build Tools** (`Desktop development with C++` / `VCTools` workload)
+- **Visual Studio 2022 Build Tools** (carga de trabajo `Desktop development with C++` / `VCTools`)
 - **CMake** (3.25+)
 - **Ninja**
-- **Git** (used by CMake `FetchContent` to download SDL2 and Dear ImGui automatically)
-- *(For reverse engineering)* **Python 3.12+**, **OpenJDK 25+** (for Ghidra 12.2+), and **Ghidra**
+- **Git** (usado por CMake `FetchContent` para descargar SDL2 y Dear ImGui automáticamente)
+- *(Para ingeniería inversa)* **Python 3.12+**, **OpenJDK 25+** (para Ghidra 12.2+) y **Ghidra**
 
-Quick install with `winget`:
+Instalación rápida con `winget`:
 ```powershell
 winget install -e --id Git.Git
 winget install -e --id Kitware.CMake
@@ -98,71 +99,71 @@ winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--wait
 
 ---
 
-## Building & Running
+## Compilación y Ejecución
 
-Place your legally dumped **LEGO Battles** ROM in the repository root (it is ignored by `.gitignore`).
+Coloca tu copia legal de la ROM de **LEGO Battles** en la raíz del repositorio (está ignorada en `.gitignore`), o simplemente ejecuta `build\lego_battles_pc.exe` y elige tu archivo `.nds` desde el selector de archivos integrado de Windows (la ruta elegida se recuerda localmente en `rom_path.txt`).
 
-### First-Time Configure & Build
+### Primera Configuración y Compilación
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build.ps1
 ```
 
-### Fast Incremental Rebuild (after editing `.cpp`/`.hpp` files)
+### Recompilación Rápida Incremental (después de editar archivos `.cpp`/`.hpp`)
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build.ps1 -BuildOnly
 ```
 
-### Debug Build
+### Compilación en Modo Debug
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build.ps1 -BuildType Debug
 ```
 
-### Run the App
+### Ejecutar la Aplicación
 ```powershell
 .\build\lego_battles_pc.exe
 ```
-You can also pass a custom ROM path, or run the headless 122-map verification test:
+También puedes pasar una ruta personalizada a la ROM o ejecutar la prueba automática sin interfaz sobre todos los módulos y los 122 mapas:
 ```powershell
-.\build\lego_battles_pc.exe "path\to\rom.nds"
+.\build\lego_battles_pc.exe "ruta\a\tu\rom.nds"
 .\build\lego_battles_pc.exe --verify-all
 ```
 
-### Debugger Controls & Full Manual
-See **[DEBUGGER_MANUAL.md](DEBUGGER_MANUAL.md)** for the complete guide to every overlay, inspector readout, keyboard shortcut, and floating tool window (Tileset Atlas, Blueprints DB, Sprite Sheet Viewer, Audio Jukebox, and 3D Model Viewer & Animation Player).
+### Controles del Debugger y Manual Completo
+Consulta **[DEBUGGER_MANUAL.md](DEBUGGER_MANUAL.md)** para la guía detallada de cada capa, superposición, dato del inspector, atajo de teclado y ventana flotante (Atlas de Tileset, Base de Datos de Blueprints, Visor de Sprites, Rockola de Audio y Visor de Modelos 3D / Animaciones).
 
-Quick reference:
-- **Pan**: Drag with any mouse button, or use **WASD / Arrow keys**.
-- **Zoom**: **Mouse wheel** (zooms toward cursor) or the sidebar Zoom slider / `Fit Map` / `1:1 Pixels`.
-- **Fullscreen**: **`F11`** or **`Alt+Enter`** (`Esc` exits fullscreen, or closes the app when windowed).
-- **3D Model Viewer**: Left-drag to orbit, wheel to zoom, **hold `Ctrl`** to move the window.
-- **Inspect Tile**: Hover over any map cell to inspect its coordinates, metatile ID, terrain/flags/continent layers, trees, walls, bridges, units, buildings, and collectibles.
+Referencia rápida:
+- **Mover cámara (Pan)**: Arrastra con cualquier botón del ratón, o usa **WASD / Flechas**.
+- **Zoom**: **Rueda del ratón** (hace zoom hacia el cursor) o usa el deslizador `Zoom` / `Fit Map` / `1:1 Pixels`.
+- **Pantalla completa**: **`F11`** o **`Alt+Enter`** (`Esc` sale de pantalla completa, o cierra la aplicación en modo ventana).
+- **Visor de Modelos 3D**: Clic izquierdo y arrastrar para orbitar, rueda para acercar/alejar, **mantén presionado `Ctrl`** para mover la ventana.
+- **Inspeccionar celda**: Pasa el ratón sobre cualquier celda del mapa para ver sus coordenadas, ID de metatile, capas de terreno/banderas/continente, árboles, muros, puentes, unidades, edificios y coleccionables.
 
 ---
 
-## Reverse-Engineering Helper Scripts
+## Scripts Auxiliares de Ingeniería Inversa
 
 ```powershell
-# Unpack ROM binaries, overlays, and NitroFS into extracted/ (git-ignored)
+# Desempaquetar binarios de la ROM, overlays y NitroFS en extracted/ (ignorado por git)
 powershell -ExecutionPolicy Bypass -File tools\unpack_nds.ps1
 
-# Scan decompressed ARM9 for C++ RTTI typeinfo, inheritance, and vtables
+# Escanear ARM9 descomprimido para recuperar RTTI, herencia y vtables de C++
 python tools\scan_rtti.py
 
-# Create the Ghidra project (ghidra_proj/lego_battles) and import arm9_decomp.bin
+# Crear el proyecto de Ghidra (ghidra_proj/lego_battles) e importar arm9_decomp.bin
 powershell -ExecutionPolicy Bypass -File tools\setup_ghidra.ps1
 
-# Apply all 511 recovered C++ classes, vtables, and 2,458 virtual methods inside Ghidra
+# Aplicar las 511 clases C++, vtables y 2,458 métodos virtuales en Ghidra
 powershell -ExecutionPolicy Bypass -File tools\apply_ghidra_rtti.ps1
 
-# Decompile any ARM9 function(s) by string reference, class/function name, or hex address
+# Descompilar funciones de ARM9 por referencia de cadena, nombre de clase/función o dirección hex
 powershell -ExecutionPolicy Bypass -File tools\decompile_refs.ps1 -OutFile extracted\decomp\out.c -Queries "str:entities.ebp","fn:AstarPlotter","addr:0x020a3944"
 
-# Dump all decoded localized strings, 551 entity blueprints, and 130 factions
+# Volcar todas las cadenas localizadas, 551 blueprints de entidades y 130 facciones
 python tools\dump_blueprints.py
 ```
 
 ---
 
-## Disclaimer
+## Aviso Legal
 
-This is an independent, clean-room reverse-engineering and preservation project. It is not affiliated with or endorsed by The LEGO Group, Warner Bros. Interactive Entertainment, Hellbent Games, or Nintendo. You must supply your own legally obtained copy of the game ROM.
+Este es un proyecto independiente de ingeniería inversa y preservación realizado desde cero. No está afiliado ni respaldado por The LEGO Group, Warner Bros. Interactive Entertainment, Hellbent Games ni Nintendo. Debes aportar tu propia copia obtenida legalmente de la ROM del juego.
