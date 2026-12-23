@@ -8,6 +8,7 @@
 #include "gfx/nsbmd.hpp"
 #include "gfx/sprite_bank.hpp"
 #include "map/map_loader.hpp"
+#include "sim/rts_sim.hpp"
 
 #include <SDL.h>
 #include <SDL_opengl.h>
@@ -596,6 +597,12 @@ int main(int argc, char** argv) {
     });
 
     lb::LoadedMap current_map;
+    lb::RtsSim sim;
+    std::vector<size_t> sim_draw_order;
+    bool play_mode = false;
+    bool show_sim_paths = true;
+    bool box_selecting = false;
+    ImVec2 box_start(0.0f, 0.0f);
     GlTexture map_tex;
     GlTexture terrain_tex;
     GlTexture continent_tex;
@@ -694,6 +701,8 @@ int main(int argc, char** argv) {
             return ua.x < ub.x;
         });
 
+        sim.reset_from_map(current_map, game_data);
+
         int aw = 0, ah = 0;
         auto atlas_rgba = lb::render_tileset_atlas_rgba(current_map.tileset_gfx, current_map.tileset_pal, aw, ah);
         atlas_tex.upload_rgba(aw, ah, atlas_rgba);
@@ -742,6 +751,8 @@ int main(int argc, char** argv) {
     int jb_music_vol = 70;
     int jb_sfx_vol = 85;
     float anim_time = 0.0f;
+    int sim_speed_idx = 0; // 0=1.0x (30Hz DS Nominal), 1=1.33x (40Hz DS Gameplay), 2=2.0x (Red Brick Fast)
+    constexpr float kSimSpeedMults[3] = {1.0f, 40.0f / 30.0f, 2.0f};
     char filter_buf[128]{};
     char bp_filter_buf[128]{};
     char sv_filter_buf[128]{};
@@ -753,6 +764,22 @@ int main(int argc, char** argv) {
     std::vector<size_t> filtered_factions;
 
     bool dragging = false;
+
+    auto center_on_player_army = [&](int w_px, int h_px) {
+        const lb::SimEntity* focus = nullptr;
+        for (const auto& e : sim.entities()) {
+            if (!e.alive || e.player_slot != 0) continue;
+            if (e.role_cat == 0) { focus = &e; break; } // Prefer Hero
+            if (!focus || (!e.is_building && focus->is_building)) focus = &e;
+        }
+        if (focus) {
+            zoom = 2.0f;
+            const float view_w = std::max(200.0f, static_cast<float>(w_px) - kSidebarWidth);
+            const float view_h = std::max(200.0f, static_cast<float>(h_px));
+            cam_x = kSidebarWidth + view_w * 0.5f - focus->x * lb::kTilePixelWidth * zoom;
+            cam_y = view_h * 0.5f - focus->y * lb::kTilePixelHeight * zoom;
+        }
+    };
 
     bool running = true;
     uint64_t prev_ticks = SDL_GetPerformanceCounter();
@@ -767,6 +794,9 @@ int main(int argc, char** argv) {
         if (animate_sprites) {
             anim_time += dt;
         }
+        if (play_mode) {
+            sim.update(dt * kSimSpeedMults[sim_speed_idx]);
+        }
 
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
@@ -777,9 +807,19 @@ int main(int argc, char** argv) {
                 if (ev.key.keysym.sym == SDLK_F11 ||
                     (ev.key.keysym.sym == SDLK_RETURN && (ev.key.keysym.mod & KMOD_ALT))) {
                     toggle_fullscreen();
+                } else if (ev.key.keysym.sym == SDLK_TAB && !ImGui::GetIO().WantCaptureKeyboard) {
+                    play_mode = !play_mode;
+                    box_selecting = false;
+                    if (play_mode) {
+                        int cw = 1280, ch = 760;
+                        SDL_GetWindowSize(window, &cw, &ch);
+                        center_on_player_army(cw, ch);
+                    }
                 } else if (ev.key.keysym.sym == SDLK_ESCAPE) {
                     if (is_fullscreen) {
                         toggle_fullscreen();
+                    } else if (play_mode && sim.selected_count() > 0) {
+                        sim.clear_selection();
                     } else {
                         running = false;
                     }
@@ -791,13 +831,35 @@ int main(int argc, char** argv) {
         ImGui_ImplSDL2_NewFrame();
         ImGui::NewFrame();
 
-        // Frame-synced camera pan & zoom (never fights ImGui window dragging!)
+        // Frame-synced camera pan, zoom & Play Mode RTS selection/commands
         ImGuiIO& io = ImGui::GetIO();
+        const float cur_cell_w = lb::kTilePixelWidth * zoom;
+        const float cur_cell_h = lb::kTilePixelHeight * zoom;
         if (!io.WantCaptureMouse) {
-            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
-                ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
-                ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) {
-                dragging = true;
+            if (play_mode) {
+                // Play Mode: LMB click/drag selects, RMB issues A* move order, MMB drags camera
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) {
+                    dragging = true;
+                }
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                    box_selecting = true;
+                    box_start = io.MousePos;
+                }
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && map_tex.width > 0) {
+                    const int gx = static_cast<int>(std::floor((io.MousePos.x - cam_x) / cur_cell_w));
+                    const int gy = static_cast<int>(std::floor((io.MousePos.y - cam_y) / cur_cell_h));
+                    if (gx >= 0 && gx < current_map.width && gy >= 0 && gy < current_map.height) {
+                        if (sim.issue_move_order(gx, gy)) {
+                            audio_engine.play_sfx_by_name("SE_UI_CLICK1");
+                        }
+                    }
+                }
+            } else {
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+                    ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+                    ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) {
+                    dragging = true;
+                }
             }
             if (io.MouseWheel != 0.0f) {
                 const float old_zoom = zoom;
@@ -808,10 +870,40 @@ int main(int argc, char** argv) {
                 cam_y = io.MousePos.y - (io.MousePos.y - cam_y) * ratio;
             }
         }
-        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
-            !ImGui::IsMouseDown(ImGuiMouseButton_Right) &&
-            !ImGui::IsMouseDown(ImGuiMouseButton_Middle)) {
-            dragging = false;
+        if (box_selecting && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            box_selecting = false;
+            const float dx = io.MousePos.x - box_start.x;
+            const float dy = io.MousePos.y - box_start.y;
+            const bool additive = io.KeyShift;
+            size_t sel_cnt = 0;
+            if (dx * dx + dy * dy < 36.0f) {
+                const float tx = (io.MousePos.x - cam_x) / cur_cell_w;
+                const float ty = (io.MousePos.y - cam_y) / cur_cell_h;
+                sel_cnt = sim.select_at_point(tx, ty, additive, 0);
+            } else {
+                const float tx0 = (box_start.x - cam_x) / cur_cell_w;
+                const float ty0 = (box_start.y - cam_y) / cur_cell_h;
+                const float tx1 = (io.MousePos.x - cam_x) / cur_cell_w;
+                const float ty1 = (io.MousePos.y - cam_y) / cur_cell_h;
+                sel_cnt = sim.select_in_box(tx0, ty0, tx1, ty1, additive, 0);
+            }
+            if (sel_cnt > 0) {
+                if (const lb::SimEntity* prim = sim.primary_selected()) {
+                    const std::string sfx = lb::RtsSim::select_sfx_name(*prim);
+                    if (!audio_engine.play_sfx_by_name(sfx)) {
+                        audio_engine.play_sfx_by_name("SE_UI_ACCEPT");
+                    }
+                }
+            }
+        }
+        if (play_mode) {
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Middle)) dragging = false;
+        } else {
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+                !ImGui::IsMouseDown(ImGuiMouseButton_Right) &&
+                !ImGui::IsMouseDown(ImGuiMouseButton_Middle)) {
+                dragging = false;
+            }
         }
         if (dragging) {
             cam_x += io.MouseDelta.x;
@@ -920,8 +1012,132 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Optional EVNT Pre-placed Units & Buildings (Y-sorted, viewport-culled, real 2D LEGO sprites!)
-        if (show_units) {
+        // Play Mode: animated move-order ripples & A* path lines
+        if (play_mode) {
+            for (const auto& fx : sim.move_effects()) {
+                const float t = std::clamp(fx.age / fx.duration, 0.0f, 1.0f);
+                const float fx_x = cam_x + fx.x * cell_w;
+                const float fx_y = cam_y + fx.y * cell_h;
+                const float rad = (3.0f + t * 14.0f) * zoom;
+                const uint8_t alpha = static_cast<uint8_t>((1.0f - t) * 235.0f);
+                bg->AddCircle(ImVec2(fx_x, fx_y), rad, IM_COL32(80, 255, 110, alpha), 20, 2.0f);
+            }
+            if (show_sim_paths) {
+                for (const auto& e : sim.entities()) {
+                    if (!e.alive || !e.selected || e.path_idx >= e.path.size()) continue;
+                    ImVec2 prev(cam_x + e.x * cell_w, cam_y + e.y * cell_h);
+                    for (size_t pi = e.path_idx; pi < e.path.size(); ++pi) {
+                        ImVec2 nxt(cam_x + (e.path[pi].first + 0.5f) * cell_w,
+                                   cam_y + (e.path[pi].second + 0.5f) * cell_h);
+                        bg->AddLine(prev, nxt, IM_COL32(90, 245, 130, 175), 1.8f);
+                        prev = nxt;
+                    }
+                    bg->AddCircleFilled(prev, std::max(2.5f, 2.5f * zoom), IM_COL32(90, 255, 130, 220));
+                }
+            }
+        }
+
+        // Units & Buildings: Play Mode uses live Y-sorted SimEntities; Debugger Mode uses static EVNT placements
+        if (show_units && play_mode) {
+            const auto& ents = sim.entities();
+            sim_draw_order.resize(ents.size());
+            for (size_t i = 0; i < ents.size(); ++i) sim_draw_order[i] = i;
+            std::sort(sim_draw_order.begin(), sim_draw_order.end(), [&](size_t a, size_t b) {
+                if (ents[a].y != ents[b].y) return ents[a].y < ents[b].y;
+                return ents[a].x < ents[b].x;
+            });
+
+            for (size_t idx : sim_draw_order) {
+                const auto& e = ents[idx];
+                if (!e.alive || (e.is_bridge && show_walls)) continue;
+                const float cx = cam_x + e.x * cell_w;
+                const float cy = cam_y + e.y * cell_h;
+                if (cx + 150.0f * zoom < kSidebarWidth || cx - 150.0f * zoom > win_w ||
+                    cy + 150.0f * zoom < 0.0f || cy - 150.0f * zoom > win_h) {
+                    continue;
+                }
+
+                // Selection oval under feet
+                if (e.selected) {
+                    const float rx = (e.is_building ? 20.0f : 11.0f) * zoom;
+                    const float ry = (e.is_building ? 11.0f : 6.0f) * zoom;
+                    const ImVec2 sc(cx, cy + 2.0f * zoom);
+                    // Draw crisp ellipse via 24-segment polyline
+                    ImVec2 ring[24];
+                    for (int k = 0; k < 24; ++k) {
+                        const float ang = static_cast<float>(k) * (6.2831853f / 24.0f);
+                        ring[k] = ImVec2(sc.x + std::cos(ang) * rx, sc.y + std::sin(ang) * ry);
+                    }
+                    bg->AddConvexPolyFilled(ring, 24, IM_COL32(255, 245, 70, 55));
+                    bg->AddPolyline(ring, 24, IM_COL32(255, 245, 70, 245), ImDrawFlags_Closed, std::max(1.5f, 1.2f * zoom));
+                }
+
+                bool drew_sprite = false;
+                if (show_2d_sprites && e.bp != nullptr) {
+                    lb::SpriteDrawSpec spec{};
+                    const int subpal = lb::SpriteBank::subpalette_for_slot(e.player_slot);
+                    const bool do_anim = e.is_moving || (animate_sprites && !e.is_building && e.role_cat == 0 && e.is_moving);
+                    if (sprite_bank.resolve_entity_sprite(rom, *e.bp, subpal, e.facing_dir, e.anim_phase, do_anim, spec)) {
+                        const float dw = static_cast<float>(spec.src_w) * zoom;
+                        const float dh = static_cast<float>(spec.src_h) * zoom;
+                        const float x0 = cx - dw * spec.anchor_x;
+                        const float y0 = cy - dh * spec.anchor_y;
+                        ImVec2 uv0(static_cast<float>(spec.src_x) / static_cast<float>(spec.tex_w),
+                                   static_cast<float>(spec.src_y) / static_cast<float>(spec.tex_h));
+                        ImVec2 uv1(static_cast<float>(spec.src_x + spec.src_w) / static_cast<float>(spec.tex_w),
+                                   static_cast<float>(spec.src_y + spec.src_h) / static_cast<float>(spec.tex_h));
+                        if (e.facing_flip_x) std::swap(uv0.x, uv1.x);
+                        bg->AddImage(static_cast<ImTextureID>(spec.tex_id), ImVec2(x0, y0), ImVec2(x0 + dw, y0 + dh), uv0, uv1);
+                        drew_sprite = true;
+                    } else if (e.bp->asset_path.rfind("Models/", 0) == 0) {
+                        float draw_px = 72.0f;
+                        const GLuint icon = model_renderer.get_map_icon_texture(
+                            rom, e.bp->asset_path, subpal, e.anim_phase, animate_sprites || e.is_moving,
+                            &draw_px, e.yaw_deg, e.is_moving);
+                        if (icon != 0) {
+                            const float sz = draw_px * zoom;
+                            const float x0 = cx - sz * 0.5f;
+                            const float y0 = cy - sz * 0.53f;
+                            bg->AddImage(static_cast<ImTextureID>(icon), ImVec2(x0, y0), ImVec2(x0 + sz, y0 + sz),
+                                         ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+                            drew_sprite = true;
+                        }
+                    }
+                }
+
+                if (!drew_sprite) {
+                    const ImU32 col = player_slot_color(e.player_slot);
+                    if (e.is_building) {
+                        const float rx = std::max(6.5f, 8.5f * zoom);
+                        const float ry = std::max(5.5f, 6.5f * zoom);
+                        bg->AddRectFilled(ImVec2(cx - rx, cy - ry), ImVec2(cx + rx, cy + ry), col, 2.0f);
+                        bg->AddRect(ImVec2(cx - rx, cy - ry), ImVec2(cx + rx, cy + ry), IM_COL32(10, 10, 10, 255), 2.0f, 0, 2.0f);
+                    } else {
+                        const float r = std::max(5.0f, 6.0f * zoom);
+                        bg->AddCircleFilled(ImVec2(cx, cy), r, col);
+                        bg->AddCircle(ImVec2(cx, cy), r, IM_COL32(10, 10, 10, 255), 0, 2.0f);
+                    }
+                }
+
+                // DS-style health bar above selected or damaged units (matches ARM9 FUN_0203bed0)
+                if (e.selected || e.hp < e.max_hp) {
+                    const float bar_w = (e.is_building ? 32.0f : 18.0f) * zoom;
+                    const float bar_h = std::max(3.0f, 3.0f * zoom);
+                    const float bx0 = cx - bar_w * 0.5f;
+                    const float by0 = cy - (e.is_building ? 36.0f : 22.0f) * zoom;
+                    const float frac = std::clamp(static_cast<float>(e.hp) / static_cast<float>(std::max(1, e.max_hp)), 0.0f, 1.0f);
+                    const ImU32 hp_col = (frac > 0.5f) ? IM_COL32(60, 235, 70, 255)
+                                       : (frac > 0.25f) ? IM_COL32(245, 210, 40, 255)
+                                                        : IM_COL32(240, 55, 55, 255);
+                    bg->AddRectFilled(ImVec2(bx0 - 1.0f, by0 - 1.0f), ImVec2(bx0 + bar_w + 1.0f, by0 + bar_h + 1.0f), IM_COL32(0, 0, 0, 220));
+                    bg->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx0 + bar_w * frac, by0 + bar_h), hp_col);
+                }
+
+                if (show_unit_labels && zoom >= 0.75f) {
+                    bg->AddText(ImVec2(cx + 8.0f, cy - 7.0f), IM_COL32(255, 255, 255, 255), e.display_label.c_str());
+                }
+            }
+        } else if (show_units) {
             for (size_t idx : sorted_unit_order) {
                 const auto& u = current_map.placed_units[idx];
                 const float cx = cam_x + (u.x + 0.5f) * cell_w;
@@ -1018,6 +1234,14 @@ int main(int argc, char** argv) {
             }
         }
 
+        // RTS drag-selection box overlay in Play Mode
+        if (play_mode && box_selecting) {
+            const ImVec2 b0(std::min(box_start.x, io.MousePos.x), std::min(box_start.y, io.MousePos.y));
+            const ImVec2 b1(std::max(box_start.x, io.MousePos.x), std::max(box_start.y, io.MousePos.y));
+            bg->AddRectFilled(b0, b1, IM_COL32(70, 235, 110, 40));
+            bg->AddRect(b0, b1, IM_COL32(90, 255, 130, 235), 0.0f, 0, 1.5f);
+        }
+
         // Compute hovered cell under mouse cursor
         int hover_x = -1, hover_y = -1;
         if (!ImGui::GetIO().WantCaptureMouse && map_tex.width > 0) {
@@ -1027,17 +1251,69 @@ int main(int argc, char** argv) {
             if (tx >= 0 && tx < current_map.width && ty >= 0 && ty < current_map.height) {
                 hover_x = tx;
                 hover_y = ty;
-                const float hx0 = cam_x + tx * cell_w;
-                const float hy0 = cam_y + ty * cell_h;
-                bg->AddRect(ImVec2(hx0, hy0), ImVec2(hx0 + cell_w, hy0 + cell_h), IM_COL32(255, 255, 80, 255), 0.0f, 0, 2.0f);
+                if (!play_mode) {
+                    const float hx0 = cam_x + tx * cell_w;
+                    const float hy0 = cam_y + ty * cell_h;
+                    bg->AddRect(ImVec2(hx0, hy0), ImVec2(hx0 + cell_w, hy0 + cell_h), IM_COL32(255, 255, 80, 255), 0.0f, 0, 2.0f);
+                }
             }
         }
 
         // Left Sidebar UI
         ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(kSidebarWidth, static_cast<float>(win_h)), ImGuiCond_Always);
-        ImGui::Begin("LEGO Battles Debugger", nullptr,
+        ImGui::Begin(play_mode ? "LEGO Battles — Play Mode###Sidebar" : "LEGO Battles Debugger###Sidebar", nullptr,
                      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse);
+
+        // Mode switcher: Play Mode (Milestone 4 RTS) vs Debugger Mode
+        if (play_mode) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.45f, 0.12f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.55f, 0.18f, 1.0f));
+            if (ImGui::Button("Debugger Mode [Tab]", ImVec2(-1.0f, 28.0f))) {
+                play_mode = false;
+                box_selecting = false;
+            }
+            ImGui::PopStyleColor(2);
+            if (ImGui::Button("Reset Map")) {
+                sim.reset_from_map(current_map, game_data);
+                center_on_player_army(win_w, win_h);
+            }
+            ImGui::SameLine();
+            ImGui::Checkbox("Show A* Paths", &show_sim_paths);
+            const char* sim_speed_items[] = {"1.0x (30Hz DS Nominal)", "1.33x (40Hz DS Gameplay)", "2.0x (Red Brick Fast)"};
+            ImGui::SetNextItemWidth(200.0f);
+            ImGui::Combo("Speed", &sim_speed_idx, sim_speed_items, 3);
+            ImGui::TextDisabled("LMB: Select/Box | RMB: Move | MMB/WASD: Pan");
+
+            // Selected Squad HUD card
+            const size_t sel_n = sim.selected_count();
+            if (sel_n > 0) {
+                if (const lb::SimEntity* prim = sim.primary_selected()) {
+                    ImGui::Separator();
+                    if (sel_n == 1) {
+                        ImGui::TextColored(ImVec4(0.95f, 0.90f, 0.35f, 1.0f), "Selected: %s", prim->display_label.c_str());
+                    } else {
+                        ImGui::TextColored(ImVec4(0.95f, 0.90f, 0.35f, 1.0f), "Selected Squad: %zu (%s)",
+                                           sel_n, prim->display_label.c_str());
+                    }
+                    const char* dom = (prim->domain == lb::MoveDomain::Air) ? "Air"
+                                    : (prim->domain == lb::MoveDomain::Water) ? "Water" : "Land";
+                    ImGui::TextDisabled("HP: %d/%d | Speed: %.1f t/s | %s",
+                                        prim->hp, prim->max_hp, prim->move_speed, dom);
+                }
+            } else {
+                ImGui::TextDisabled("Click or drag-box over Blue units to command.");
+            }
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.58f, 0.26f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.72f, 0.34f, 1.0f));
+            if (ImGui::Button("Play Mode (RTS) [Tab]", ImVec2(-1.0f, 28.0f))) {
+                play_mode = true;
+                center_on_player_army(win_w, win_h);
+            }
+            ImGui::PopStyleColor(2);
+        }
+        ImGui::Separator();
 
         ImGui::Text("ROM: %s (%s)", rom.title().c_str(), rom.game_code().c_str());
         ImGui::TextDisabled("%.0f FPS | CPU %.2fms | Swap %.2fms", io.Framerate, last_cpu_ms, last_swap_ms);

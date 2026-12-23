@@ -53,7 +53,8 @@ public:
     // G3_OrthoW + FUN_0203cfc4 45-deg pitch + DISP3DCNT 1px black Edge Marking) and return its exact DS pixel size.
     GLuint get_map_icon_texture(const NdsRom& rom, const std::string& asset_base_path,
                                 int team_subpalette, float anim_time_sec, bool animate,
-                                float* out_draw_px = nullptr);
+                                float* out_draw_px = nullptr,
+                                float yaw_deg = 35.0f, bool moving = false);
 
 private:
     bool ensure_fbo(int w, int h);

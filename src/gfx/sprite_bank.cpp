@@ -175,11 +175,11 @@ bool SpriteBank::resolve_entity_sprite(const NdsRom& rom, const EntityBlueprint&
 
         if (bp.role_cat == 4) {
             // Mounted unit (Knight, Skeleknight, Horseman, Cavalry, Gripley, Grav Runner):
-            // Verified from BP/Animations.abp (role 5/22):
+            // Verified from BP/Animations.abp (role 5) + ARM9 AnimationInstance2D::vfunc_02 (0x0200d300):
             //   Idle (anim=0): col 1 (x=32)
-            //   Move (anim=1): cols 0, 1, 2 (x=0, 32, 64) — cols 3..7 are Attack!
+            //   Move (anim=1): cols 0, 1, 2 at 15.0 FPS (1 frame every 2 ticks at 30 Hz!) — cols 3..7 are Attack!
             static constexpr int kMoveCycle[4] = {0, 1, 2, 1};
-            const int frame = animate ? kMoveCycle[static_cast<int>(anim_time_sec * 6.0f) & 3] : 1;
+            const int frame = animate ? kMoveCycle[static_cast<int>(anim_time_sec * 15.0f) & 3] : 1;
             out.src_x = frame * 32;
             out.src_y = 96 + dir * 32;
             out.src_w = 32;
@@ -243,12 +243,12 @@ bool SpriteBank::resolve_entity_sprite(const NdsRom& rom, const EntityBlueprint&
         return true;
     }
 
-    // Case 2: Hero (*_hrm / *_hrf -> <asset>_w<dir>.NCBR, 6 frames of 24x24)
+    // Case 2: Hero (*_hrm / *_hrf -> <asset>_w<dir>.NCBR, 6 frames of 24x24 at exact DS 15.0 FPS!)
     const std::string hero_path = asset + "_w" + std::to_string(dir) + ".NCBR";
     if (rom.exists(hero_path)) {
         const SpriteTexture* tex = get_ncbr_texture(rom, hero_path, subpalette);
         if (!tex) return false;
-        const int frame = animate ? (static_cast<int>(anim_time_sec * 8.0f) % 6) : 0;
+        const int frame = animate ? (static_cast<int>(anim_time_sec * 15.0f) % 6) : 0;
         out.tex_id = tex->gl_id;
         out.tex_w = tex->width;
         out.tex_h = tex->height;
@@ -261,22 +261,27 @@ bool SpriteBank::resolve_entity_sprite(const NdsRom& rom, const EntityBlueprint&
         return true;
     }
 
-    // Case 3: Infantry (*_eng / *_mel / *_rgd -> <asset>_1.NCBR 5x5 of 24x24 walk, or <asset>_0.NCBR idle)
+    // Case 3: Infantry (*_eng / *_mel / *_rgd)
+    // Verified from BP/Animations.abp (roles 2/3/4) + ARM9 AnimationInstance2D::vfunc_02 (0x0200d300):
+    //   6-frame walk cycle at 15.0 FPS (every 2 ticks @ 30 Hz): frames 0..4 in <asset>_1.NCBR + frame 5 in <asset>_0.NCBR!
     const std::string walk_path = asset + "_1.NCBR";
     if (animate && rom.exists(walk_path)) {
-        const SpriteTexture* tex = get_ncbr_texture(rom, walk_path, subpalette);
-        if (!tex) return false;
-        const int frame = static_cast<int>(anim_time_sec * 7.0f) % 5;
-        out.tex_id = tex->gl_id;
-        out.tex_w = tex->width;
-        out.tex_h = tex->height;
-        out.src_x = frame * 24;
-        out.src_y = dir * 24;
-        out.src_w = 24;
-        out.src_h = 24;
-        out.anchor_x = 0.5f;
-        out.anchor_y = 0.85f;
-        return true;
+        const int step = static_cast<int>(anim_time_sec * 15.0f) % 6;
+        if (step < 5) {
+            const SpriteTexture* tex = get_ncbr_texture(rom, walk_path, subpalette);
+            if (!tex) return false;
+            out.tex_id = tex->gl_id;
+            out.tex_w = tex->width;
+            out.tex_h = tex->height;
+            out.src_x = step * 24;
+            out.src_y = dir * 24;
+            out.src_w = 24;
+            out.src_h = 24;
+            out.anchor_x = 0.5f;
+            out.anchor_y = 0.85f;
+            return true;
+        }
+        // Frame 5 falls through to <asset>_0.NCBR (idle mid-stride pose) matching BP/Animations.abp!
     }
 
     const std::string idle_path = asset + "_0.NCBR";

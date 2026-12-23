@@ -25,8 +25,11 @@ Todos los recursos del juego (mapas, tilesets, paletas, blueprints, sprites, mod
   - [x] Renderizador de sprites 2D y animaciones LEGO (`src/gfx/sprite_bank.*`): decodifica todas las hojas lineales de 4bpp `Sprites/*.NCBR` con las 6 paletas de equipo de `Sprites/KingFaction.NCLR`, renderizando minifiguras animadas ordenadas en Y, los 10 tipos de edificios y coleccionables animados (`CastleItems`/`PiratesItems`/`MarsItems.NCBR`: ladrillos rojos/azules/dorados, Minikits, cofres del tesoro y objetos de misión) directamente en los mapas + un **Visor de Hojas de Sprites** flotante
   - [x] Motor de audio SDAT nativo (`src/audio/sdat_audio.*`): decodifica y reproduce las **98 pistas de música `STRM`** (PCM8/PCM16/IMA-ADPCM planar) y **237 efectos de sonido `SWAV`** distribuidos en 8 bancos de ondas mediante mezclador SDL2 + una ventana de **Rockola de Audio (Audio Jukebox)**
   - [x] Motor nativo 3D `NSBMD` (`BMD0`/`MDL0`/`TEX0`/`SBC`) y animaciones esqueléticas `NSBCA` (`BCA0`/`JNT0`) + renderizador OpenGL FBO (`src/gfx/nsbmd.*`, `src/gfx/nsbca.*`, `src/gfx/model_renderer.*`): decodifica los **39 modelos 3D** (`6,151` triángulos, `39` texturas) y **39 animaciones esqueléticas** (clips `Idle`/`Move`/`Attack` desde ARM9 `0x02142864`) con recoloreado auténtico de los 6 equipos desde `KingFaction.NCLR`, un **Visor de Modelos 3D y Reproductor de Animaciones** interactivo, y unidades 3D isométricas animadas a escala 1:1 de DS en los mapas
-- [ ] **Hito 4 — Simulación RTS Nativa Jugable (`Battles::Sim`)**
-  - Búsqueda de caminos (`AstarPlotter`), órdenes de unidades, combate, economía, hechizos y scripts de misión
+- [ ] **Hito 4 — Simulación RTS Nativa Jugable (`Battles::Sim`)** *(En progreso)*
+  - [x] **Paso 4.1 — Modo Jugable, Selección y Pathfinding A\*** (`src/sim/rts_sim.*`): alternador **Play Mode (`Tab`)** / **Debugger**, generación de entidades vivas desde `EVNT`, selección por clic y caja de arrastre con voces/SFX reales de SDAT (`SE_*_ONSELECT`), órdenes de movimiento con clic derecho, búsqueda de caminos A\* de 8 direcciones (`Land`/`Water`/`Air`, cruzando puentes LEGO y esquivando árboles/muros/acantilados), formación en espiral para escuadrones, animaciones direccionales de 8 vías (2D y 3D) y barras de vida estilo DS
+  - [ ] **Paso 4.2 — Combate, Proyectiles y Muerte** (`Projectiles.NCBR`, ataques cuerpo a cuerpo/distancia y destrucción)
+  - [ ] **Paso 4.3 — Recursos, Tala de Árboles, Construcción y Entrenamiento** (recolección de ladrillos, edificios, producción y Niebla de Guerra)
+  - [ ] **Paso 4.4 — IA Enemiga y Scripts de Misión** (`!TRIG`, `!MARK` y objetivos de campaña)
 
 ---
 

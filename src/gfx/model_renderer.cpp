@@ -471,10 +471,17 @@ GLuint ModelRenderer3D::render_preview(UploadedNsbmd& m, int w, int h,
 
 GLuint ModelRenderer3D::get_map_icon_texture(const NdsRom& rom, const std::string& asset_base_path,
                                              int team_subpalette, float anim_time_sec, bool animate,
-                                             float* out_draw_px) {
+                                             float* out_draw_px,
+                                             float yaw_deg, bool moving) {
     if (!initialized_) return 0;
     team_subpalette = std::clamp(team_subpalette, 0, 15);
-    const std::string key = asset_base_path + "#" + std::to_string(team_subpalette);
+    // Quantize yaw to 8 directions (45 deg steps) so moving 3D units share cached FBO icons cleanly
+    const int yaw_bucket = (static_cast<int>(std::floor((yaw_deg + 22.5f) / 45.0f)) % 8 + 8) % 8;
+    const float render_yaw = (std::fabs(yaw_deg - 35.0f) < 0.01f && !moving)
+                                 ? 35.0f
+                                 : static_cast<float>(yaw_bucket) * 45.0f;
+    const std::string key = asset_base_path + "#" + std::to_string(team_subpalette) +
+                            "#y" + std::to_string(yaw_bucket) + (moving ? "#m" : "#i");
 
     const std::string path = asset_base_path + ".nsbmd";
     UploadedNsbmd* up = get_model(rom, path);
@@ -494,13 +501,26 @@ GLuint ModelRenderer3D::get_map_icon_texture(const NdsRom& rom, const std::strin
 
     int target_frame = -1;
     if (up->has_anim) {
-        if (animate && up->anim.has_animated_idle()) {
-            const int len = up->anim.idle_end - up->anim.idle_start + 1;
-            const float fps = 30.0f / static_cast<float>(std::max(1, up->anim.idle_divisor));
+        int c_start = up->anim.idle_start;
+        int c_end = up->anim.idle_end;
+        int c_div = up->anim.idle_divisor;
+        if (moving) {
+            for (const auto& c : up->anim.clips) {
+                if (c.name == "Move" && c.frame_count() > 1) {
+                    c_start = c.start_frame;
+                    c_end = c.end_frame;
+                    c_div = c.frame_divisor;
+                    break;
+                }
+            }
+        }
+        const int len = std::max(1, c_end - c_start + 1);
+        if (animate && len > 1) {
+            const float fps = 30.0f / static_cast<float>(std::max(1, c_div));
             const int step = static_cast<int>(anim_time_sec * fps);
-            target_frame = up->anim.idle_start + (step % len);
+            target_frame = c_start + (step % len);
         } else {
-            target_frame = up->anim.idle_start;
+            target_frame = c_start;
         }
     }
 
@@ -527,7 +547,7 @@ GLuint ModelRenderer3D::get_map_icon_texture(const NdsRom& rom, const std::strin
 
     if (p_glCheckFramebufferStatus(kGL_FRAMEBUFFER) == kGL_FRAMEBUFFER_COMPLETE) {
         // Exact 45-degree pitch from ARM9 FUN_0203cfc4 (0xB50 = sin/cos 45 deg)
-        render_into_bound_fbo(*up, kIconSize, kIconSize, 35.0f, 45.0f, 1.0f, false, true, true, team_subpalette, target_frame, true);
+        render_into_bound_fbo(*up, kIconSize, kIconSize, render_yaw, 45.0f, 1.0f, false, true, true, team_subpalette, target_frame, true);
         entry.last_frame = target_frame;
     }
 
