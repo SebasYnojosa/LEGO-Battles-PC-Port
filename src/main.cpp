@@ -677,8 +677,8 @@ int main(int argc, char** argv) {
                 const auto& u = current_map.placed_units[idx];
                 const float cx = cam_x + (u.x + 0.5f) * cell_w;
                 const float cy = cam_y + (u.y + 0.5f) * cell_h;
-                if (cx + 80.0f * zoom < 300.0f || cx - 80.0f * zoom > win_w ||
-                    cy + 80.0f * zoom < 0.0f || cy - 80.0f * zoom > win_h) {
+                if (cx + 150.0f * zoom < 300.0f || cx - 150.0f * zoom > win_w ||
+                    cy + 150.0f * zoom < 0.0f || cy - 150.0f * zoom > win_h) {
                     continue;
                 }
 
@@ -701,12 +701,13 @@ int main(int argc, char** argv) {
                         bg->AddImage(static_cast<ImTextureID>(spec.tex_id), ImVec2(x0, y0), ImVec2(x0 + dw, y0 + dh), uv0, uv1);
                         drew_sprite = true;
                     } else if (bp->asset_path.rfind("Models/", 0) == 0) {
+                        float draw_px = 72.0f;
                         const GLuint icon = model_renderer.get_map_icon_texture(
-                            rom, bp->asset_path, subpal, anim_time, animate_sprites);
+                            rom, bp->asset_path, subpal, anim_time, animate_sprites, &draw_px);
                         if (icon != 0) {
-                            const float sz = 54.0f * zoom;
+                            const float sz = draw_px * zoom;
                             const float x0 = cx - sz * 0.5f;
-                            const float y0 = cy - sz * 0.62f;
+                            const float y0 = cy - sz * 0.53f;
                             // Flip V for OpenGL FBO texture
                             bg->AddImage(static_cast<ImTextureID>(icon), ImVec2(x0, y0), ImVec2(x0 + sz, y0 + sz),
                                          ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));

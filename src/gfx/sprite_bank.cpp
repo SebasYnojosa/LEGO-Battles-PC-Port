@@ -168,8 +168,12 @@ bool SpriteBank::resolve_entity_sprite(const NdsRom& rom, const EntityBlueprint&
         out.tex_h = tex->height;
 
         if (bp.role_cat == 4) {
-            // Mounted unit: bottom 5 rows x 8 cols of 32x32 starting at y = 96 (6 walk frames)
-            const int frame = animate ? (static_cast<int>(anim_time_sec * 8.0f) % 6) : 0;
+            // Mounted unit (Knight, Skeleknight, Horseman, Cavalry, Gripley, Grav Runner):
+            // Verified from BP/Animations.abp (role 5/22):
+            //   Idle (anim=0): col 1 (x=32)
+            //   Move (anim=1): cols 0, 1, 2 (x=0, 32, 64) — cols 3..7 are Attack!
+            static constexpr int kMoveCycle[4] = {0, 1, 2, 1};
+            const int frame = animate ? kMoveCycle[static_cast<int>(anim_time_sec * 6.0f) & 3] : 1;
             out.src_x = frame * 32;
             out.src_y = 96 + dir * 32;
             out.src_w = 32;

@@ -16,9 +16,12 @@ struct UploadedNsbmd {
     NsbmdModel model;
     bool has_anim = false;
     NsbcaAnim anim;
-    // Stable bounding sphere computed across the NSBCA animation frames (fixes models whose NSBCA root scale/offset differs from rest pose!)
+    // Full-animation bounding sphere (for 3D Model Viewer across Idle/Move/Attack)
     float anim_center[3] = {0.0f, 0.0f, 0.0f};
     float anim_radius = 1.0f;
+    // Tight Idle-clip bounding sphere (for crisp, properly scaled map icons)
+    float idle_center[3] = {0.0f, 0.0f, 0.0f};
+    float idle_radius = 1.0f;
     // OpenGL texture arrays keyed by KingFaction.NCLR subpalette index (0=Red, 2=Blue, 4=Green, 6=Gold, 8=Purple, 10=White)
     std::unordered_map<int, std::vector<GLuint>> gl_textures_by_subpal;
 };
@@ -46,10 +49,11 @@ public:
                           bool wireframe, bool lighting, bool transparent_bg,
                           int team_subpalette = 2, int anim_frame = -1);
 
-    // Bake/update a crisp isometric 128x128 transparent sprite of a 3D unit in its team color for the 2D map.
-    // When `animate` is true and the model has an animated Idle clip, smoothly updates only when the integer frame changes.
+    // Bake/update an authentic Nintendo DS 1:1 pixel orthographic sprite of a 3D unit (matching ARM9 FUN_0203b3ac
+    // G3_OrthoW + FUN_0203cfc4 45-deg pitch + DISP3DCNT 1px black Edge Marking) and return its exact DS pixel size.
     GLuint get_map_icon_texture(const NdsRom& rom, const std::string& asset_base_path,
-                                int team_subpalette, float anim_time_sec, bool animate);
+                                int team_subpalette, float anim_time_sec, bool animate,
+                                float* out_draw_px = nullptr);
 
 private:
     bool ensure_fbo(int w, int h);
@@ -58,7 +62,8 @@ private:
     void render_into_bound_fbo(UploadedNsbmd& m, int w, int h,
                                float yaw_deg, float pitch_deg, float dist_mult,
                                bool wireframe, bool lighting, bool transparent_bg,
-                               int team_subpalette, int anim_frame);
+                               int team_subpalette, int anim_frame,
+                               bool ds_ortho_map_mode = false);
 
     bool initialized_ = false;
     bool has_faction_pal_ = false;

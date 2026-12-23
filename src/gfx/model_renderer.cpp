@@ -206,40 +206,42 @@ UploadedNsbmd* ModelRenderer3D::get_model(const NdsRom& rom, const std::string& 
         if (load_nsbca_from_rom(rom, anim_path, up.anim)) {
             up.has_anim = true;
 
-            // Compute a stable bounding sphere across the animated pose (many models like W_Giant,
-            // L_Golem, K_Ballista, C_Hotrod, and W_TransportShip apply root scale/re-centering in NSBCA)
-            float minv[3] = {std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
-            float maxv[3] = {-std::numeric_limits<float>::max(), -std::numeric_limits<float>::max(), -std::numeric_limits<float>::max()};
-            bool has_v = false;
-            const int nf = std::max(1, up.anim.num_frames);
-            const int step = std::max(1, nf / 16);
-            auto accum_frame = [&](int f) {
-                up.anim.evaluate_frame(f, up.model.rig.node_local_base, scratch_locals_);
-                if (!evaluate_nsbmd_pose(up.model, scratch_locals_, scratch_meshes_)) return;
-                for (const auto& mesh : scratch_meshes_) {
-                    for (const auto& v : mesh.triangles) {
-                        has_v = true;
-                        minv[0] = std::min(minv[0], v.x); maxv[0] = std::max(maxv[0], v.x);
-                        minv[1] = std::min(minv[1], v.y); maxv[1] = std::max(maxv[1], v.y);
-                        minv[2] = std::min(minv[2], v.z); maxv[2] = std::max(maxv[2], v.z);
+            auto compute_range_bounds = [&](int f_start, int f_end, float out_c[3], float& out_r) {
+                float minv[3] = {std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
+                float maxv[3] = {-std::numeric_limits<float>::max(), -std::numeric_limits<float>::max(), -std::numeric_limits<float>::max()};
+                bool has_v = false;
+                const int span = std::max(1, f_end - f_start + 1);
+                const int step = std::max(1, span / 12);
+                auto accum_frame = [&](int f) {
+                    up.anim.evaluate_frame(f, up.model.rig.node_local_base, scratch_locals_);
+                    if (!evaluate_nsbmd_pose(up.model, scratch_locals_, scratch_meshes_)) return;
+                    for (const auto& mesh : scratch_meshes_) {
+                        for (const auto& v : mesh.triangles) {
+                            has_v = true;
+                            minv[0] = std::min(minv[0], v.x); maxv[0] = std::max(maxv[0], v.x);
+                            minv[1] = std::min(minv[1], v.y); maxv[1] = std::max(maxv[1], v.y);
+                            minv[2] = std::min(minv[2], v.z); maxv[2] = std::max(maxv[2], v.z);
+                        }
                     }
+                };
+                for (int f = f_start; f <= f_end; f += step) accum_frame(f);
+                accum_frame(f_end);
+
+                if (has_v) {
+                    for (int i = 0; i < 3; ++i) out_c[i] = (minv[i] + maxv[i]) * 0.5f;
+                    const float dx = maxv[0] - minv[0];
+                    const float dy = maxv[1] - minv[1];
+                    const float dz = maxv[2] - minv[2];
+                    out_r = std::max(0.1f, 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz));
+                } else {
+                    for (int i = 0; i < 3; ++i) out_c[i] = up.model.center[i];
+                    out_r = up.model.radius;
                 }
             };
-            accum_frame(up.anim.idle_start);
-            accum_frame(up.anim.idle_end);
-            for (int f = 0; f < nf; f += step) accum_frame(f);
-            accum_frame(nf - 1);
 
-            if (has_v) {
-                for (int i = 0; i < 3; ++i) up.anim_center[i] = (minv[i] + maxv[i]) * 0.5f;
-                const float dx = maxv[0] - minv[0];
-                const float dy = maxv[1] - minv[1];
-                const float dz = maxv[2] - minv[2];
-                up.anim_radius = std::max(0.1f, 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz));
-            } else {
-                for (int i = 0; i < 3; ++i) up.anim_center[i] = up.model.center[i];
-                up.anim_radius = up.model.radius;
-            }
+            const int max_f = std::max(0, up.anim.num_frames - 1);
+            compute_range_bounds(0, max_f, up.anim_center, up.anim_radius);
+            compute_range_bounds(up.anim.idle_start, up.anim.idle_end, up.idle_center, up.idle_radius);
         }
     }
 
@@ -295,7 +297,8 @@ const std::vector<GLuint>& ModelRenderer3D::get_or_upload_team_textures(Uploaded
 void ModelRenderer3D::render_into_bound_fbo(UploadedNsbmd& m, int w, int h,
                                             float yaw_deg, float pitch_deg, float dist_mult,
                                             bool wireframe, bool lighting, bool transparent_bg,
-                                            int team_subpalette, int anim_frame) {
+                                            int team_subpalette, int anim_frame,
+                                            bool ds_ortho_map_mode) {
     if (p_glUseProgram) p_glUseProgram(0); // Ensure fixed-function pipeline is active (not ImGui's shader)
     const auto& gl_textures = get_or_upload_team_textures(m, team_subpalette);
 
@@ -326,8 +329,94 @@ void ModelRenderer3D::render_into_bound_fbo(UploadedNsbmd& m, int w, int h,
     glPolygonMode(GL_FRONT_AND_BACK, wireframe ? GL_LINE : GL_FILL);
 
     const bool use_anim_bounds = (anim_frame >= 0 && m.has_anim);
-    const float* ctr = use_anim_bounds ? m.anim_center : m.model.center;
-    const float rad = std::max(0.2f, use_anim_bounds ? m.anim_radius : m.model.radius);
+    const float* ctr = use_anim_bounds ? (ds_ortho_map_mode ? m.idle_center : m.anim_center) : m.model.center;
+    const float rad = std::max(0.2f, use_anim_bounds ? (ds_ortho_map_mode ? m.idle_radius : m.anim_radius) : m.model.radius);
+
+    auto draw_meshes = [&](bool textured) {
+        for (const auto& mesh : *meshes_to_draw) {
+            if (mesh.triangles.empty()) continue;
+            if (textured && !wireframe && mesh.texture_index >= 0 &&
+                mesh.texture_index < static_cast<int>(gl_textures.size()) &&
+                gl_textures[static_cast<size_t>(mesh.texture_index)] != 0) {
+                glEnable(GL_TEXTURE_2D);
+                glBindTexture(GL_TEXTURE_2D, gl_textures[static_cast<size_t>(mesh.texture_index)]);
+            } else {
+                glDisable(GL_TEXTURE_2D);
+            }
+
+            glBegin(GL_TRIANGLES);
+            for (const auto& v : mesh.triangles) {
+                glNormal3f(v.nx, v.ny, v.nz);
+                glTexCoord2f(v.u, v.v);
+                glVertex3f(v.x, v.y, v.z);
+            }
+            glEnd();
+        }
+    };
+
+    const float yaw = yaw_deg * 3.14159265f / 180.0f;
+    const float pitch = std::clamp(pitch_deg, -85.0f, 85.0f) * 3.14159265f / 180.0f;
+
+    if (ds_ortho_map_mode) {
+        // Exact Nintendo DS map rendering (verified from ARM9 FUN_0203b3ac & FUN_0203cfc4):
+        // 1:1 orthographic pixel projection (1.0 world unit = 1.0 DS pixel), 45-degree pitch,
+        // and 1-pixel black silhouette outline reproducing DISP3DCNT hardware Edge Marking (0x20).
+        const float half = std::max(static_cast<float>(w) * 0.5f, rad + 4.0f);
+        const float px_world = (half * 2.0f) / static_cast<float>(std::max(1, w));
+        const float dist = half * 2.0f;
+        const float ex = ctr[0] + dist * std::cos(pitch) * std::sin(yaw);
+        const float ey = ctr[1] + dist * std::sin(pitch);
+        const float ez = ctr[2] + dist * std::cos(pitch) * std::cos(yaw);
+
+        glMatrixMode(GL_MODELVIEW);
+        glPushMatrix();
+        load_lookat(ex, ey, ez, ctr[0], ctr[1], ctr[2], 0.0f, 1.0f, 0.0f);
+
+        // Pass 1: 1-pixel black DS Edge Marking border (4 cardinal pixel offsets, zero readback!)
+        glMatrixMode(GL_PROJECTION);
+        glPushMatrix();
+        glDisable(GL_LIGHTING);
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glColor4f(0.0f, 0.0f, 0.0f, 1.0f);
+        constexpr float kOffsets[4][2] = {{-1.0f, 0.0f}, {1.0f, 0.0f}, {0.0f, -1.0f}, {0.0f, 1.0f}};
+        for (const auto& off : kOffsets) {
+            glLoadIdentity();
+            glOrtho(-half - off[0] * px_world, half - off[0] * px_world,
+                    -half - off[1] * px_world, half - off[1] * px_world,
+                    -512.0, 512.0);
+            draw_meshes(false);
+        }
+
+        // Pass 2: Full-color lit 3D model centered on top
+        glLoadIdentity();
+        glOrtho(-half, half, -half, half, -512.0, 512.0);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        if (lighting) {
+            glEnable(GL_LIGHTING);
+            glEnable(GL_LIGHT0);
+            glEnable(GL_COLOR_MATERIAL);
+            glEnable(GL_NORMALIZE);
+            glLightModeli(GL_LIGHT_MODEL_TWO_SIDE, GL_TRUE);
+            const float lpos[4] = {0.4f, 1.0f, 0.6f, 0.0f};
+            const float lamb[4] = {0.68f, 0.68f, 0.70f, 1.0f};
+            const float ldiff[4] = {0.58f, 0.58f, 0.56f, 1.0f};
+            glLightfv(GL_LIGHT0, GL_POSITION, lpos);
+            glLightfv(GL_LIGHT0, GL_AMBIENT, lamb);
+            glLightfv(GL_LIGHT0, GL_DIFFUSE, ldiff);
+        }
+        glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+        draw_meshes(true);
+
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glMatrixMode(GL_MODELVIEW);
+        glPopMatrix();
+        glMatrixMode(GL_PROJECTION);
+        glPopMatrix();
+        glPopAttrib();
+        return;
+    }
 
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
@@ -336,8 +425,6 @@ void ModelRenderer3D::render_into_bound_fbo(UploadedNsbmd& m, int w, int h,
 
     glMatrixMode(GL_MODELVIEW);
     glPushMatrix();
-    const float yaw = yaw_deg * 3.14159265f / 180.0f;
-    const float pitch = std::clamp(pitch_deg, -85.0f, 85.0f) * 3.14159265f / 180.0f;
     const float dist = rad * std::clamp(dist_mult, 1.2f, 8.0f);
     const float ex = ctr[0] + dist * std::cos(pitch) * std::sin(yaw);
     const float ey = ctr[1] + dist * std::sin(pitch);
@@ -361,25 +448,7 @@ void ModelRenderer3D::render_into_bound_fbo(UploadedNsbmd& m, int w, int h,
     }
 
     glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-    for (const auto& mesh : *meshes_to_draw) {
-        if (mesh.triangles.empty()) continue;
-        if (!wireframe && mesh.texture_index >= 0 &&
-            mesh.texture_index < static_cast<int>(gl_textures.size()) &&
-            gl_textures[static_cast<size_t>(mesh.texture_index)] != 0) {
-            glEnable(GL_TEXTURE_2D);
-            glBindTexture(GL_TEXTURE_2D, gl_textures[static_cast<size_t>(mesh.texture_index)]);
-        } else {
-            glDisable(GL_TEXTURE_2D);
-        }
-
-        glBegin(GL_TRIANGLES);
-        for (const auto& v : mesh.triangles) {
-            glNormal3f(v.nx, v.ny, v.nz);
-            glTexCoord2f(v.u, v.v);
-            glVertex3f(v.x, v.y, v.z);
-        }
-        glEnd();
-    }
+    draw_meshes(true);
 
     glBindTexture(GL_TEXTURE_2D, 0);
     glMatrixMode(GL_MODELVIEW);
@@ -401,7 +470,8 @@ GLuint ModelRenderer3D::render_preview(UploadedNsbmd& m, int w, int h,
 }
 
 GLuint ModelRenderer3D::get_map_icon_texture(const NdsRom& rom, const std::string& asset_base_path,
-                                             int team_subpalette, float anim_time_sec, bool animate) {
+                                             int team_subpalette, float anim_time_sec, bool animate,
+                                             float* out_draw_px) {
     if (!initialized_) return 0;
     team_subpalette = std::clamp(team_subpalette, 0, 15);
     const std::string key = asset_base_path + "#" + std::to_string(team_subpalette);
@@ -411,6 +481,15 @@ GLuint ModelRenderer3D::get_map_icon_texture(const NdsRom& rom, const std::strin
     if (!up) {
         map_icons_[key] = CachedMapIcon{};
         return 0;
+    }
+
+    // Exact Nintendo DS 1:1 orthographic pixel scale (verified from ARM9 FUN_0203b3ac G3_OrthoW):
+    // 128x128 DS-pixel canvas where 1.0 world unit = 1.0 exact DS pixel (matches 24x24 minifigs & 48x48 buildings!).
+    constexpr int kIconSize = 128;
+    if (out_draw_px) {
+        const float world_r = up->has_anim ? up->idle_radius : up->model.radius;
+        const float half = std::max(static_cast<float>(kIconSize) * 0.5f, world_r + 4.0f);
+        *out_draw_px = half * 2.0f;
     }
 
     int target_frame = -1;
@@ -430,14 +509,14 @@ GLuint ModelRenderer3D::get_map_icon_texture(const NdsRom& rom, const std::strin
         return entry.tex;
     }
 
-    constexpr int kIconSize = 128;
     if (!ensure_icon_fbo(kIconSize)) return entry.tex;
 
     if (entry.tex == 0) {
         glGenTextures(1, &entry.tex);
         glBindTexture(GL_TEXTURE_2D, entry.tex);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        // GL_NEAREST matches the crisp pixel-art look of 2D DS sprites and 1px black edge marking!
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kIconSize, kIconSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
         glBindTexture(GL_TEXTURE_2D, 0);
     }
@@ -447,7 +526,8 @@ GLuint ModelRenderer3D::get_map_icon_texture(const NdsRom& rom, const std::strin
     p_glFramebufferRenderbuffer(kGL_FRAMEBUFFER, kGL_DEPTH_ATTACHMENT, kGL_RENDERBUFFER, icon_depth_rbo_);
 
     if (p_glCheckFramebufferStatus(kGL_FRAMEBUFFER) == kGL_FRAMEBUFFER_COMPLETE) {
-        render_into_bound_fbo(*up, kIconSize, kIconSize, 35.0f, 34.0f, 2.85f, false, true, true, team_subpalette, target_frame);
+        // Exact 45-degree pitch from ARM9 FUN_0203cfc4 (0xB50 = sin/cos 45 deg)
+        render_into_bound_fbo(*up, kIconSize, kIconSize, 35.0f, 45.0f, 1.0f, false, true, true, team_subpalette, target_frame, true);
         entry.last_frame = target_frame;
     }
 
