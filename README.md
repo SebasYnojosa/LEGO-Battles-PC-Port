@@ -8,12 +8,12 @@ All game assets (maps, tilesets, palettes, blueprints, sprites, 3D models, audio
 
 ## Current Status & Roadmap
 
-- [x] **Milestone 1 — Core Loaders & Interactive Native Map Viewer**
+- [x] **Milestone 1 — Core Loaders & Interactive Native Debugger**
   - Direct `.nds` ROM / NitroFS reader (`src/core/nds_rom.*`)
   - `PMOC` compression decoder (chunked Nintendo LZ11 + raw uncompressed chunks) (`src/core/pmoc.*`)
   - Nitro `NCLR` (`RLCN`/`TTLP`) palette & `NCGR` (`RGCN`/`RAHC`) character graphics decoders (`src/gfx/nitro_gfx.*`)
   - `Maps/*.map` (`MAPTERR` … `RRET` … `!MARK`/`!MINE`) and `.tbp` 3×2 metatile loader (`src/map/map_loader.*`)
-  - Native Windows SDL2 + OpenGL + Dear ImGui Map Viewer & Tile Inspector verified across **all 122 maps**
+  - Native Windows SDL2 + OpenGL + Dear ImGui **Debugger** & Tile Inspector verified across **all 122 maps**
 - [x] **Milestone 2 — ARM9 Reverse Engineering (Ghidra + RTTI)**
   - [x] Automated ARM9 C++ RTTI scanner (`tools/scan_rtti.py`): recovered **512 classes**, **511 vtables**, and **3,828 virtual method slots**
   - [x] Ghidra project & ARM9 import (`tools/setup_ghidra.ps1`, `tools/ghidra_scripts/InitNdsArm9.java`): `ARM:LE:32:v5t` @ `0x02000000`, DS memory regions (`ITCM`, `DTCM`, `HW_IO`, `VRAM`, `OAM`, `MAIN_RAM_BSS_HEAP`), entry `_start @ 0x02000800`
@@ -38,7 +38,7 @@ All game assets (maps, tilesets, palettes, blueprints, sprites, 3D models, audio
    - Each `.map` (`MAPTERR`) defines a `48×48`, `64×64`, or `96×96` grid with 3 byte layers (terrain type, neighbor/passability flags, continent ID), an RLE-encoded **tree/crystal layer** (`(skip, count)` pairs), a `u16` metatile grid, and `EVNT`/`!TRIG`/`!MARK`/`!MINE` object sections (including pre-placed **LEGO Walls**).
    - Every map cell renders a **3×2 grid of 8×8 NDS BG tiles (`24×16` pixels)** with H/V flip flags.
    - Metatile IDs `< 440` look up into the theme's base table (`BP/KingTiles.tbp`, `BP/PirateTiles.tbp`, or `BP/MarsTiles.tbp`); IDs `>= 440` look up into the map's per-level detail table (`BP/DetailTiles_<map>.tbp`).
-   - Trees (Pine Trees, Palm Trees, Mars Crystals) are auto-tiled using the exact 3×3 neighborhood hash & lookup tables decompressed at runtime from ARM9 (`FUN_020a3fc0` / `FUN_020a41e4`); pre-placed LEGO Walls are composited with exact 4-neighbor connection & alternating team/grey brick patterns (`FUN_0205dfe0` / `FUN_02034b44`).
+   - Trees (Pine Trees, Palm Trees, Mars Crystals) are auto-tiled using the exact 3×3 neighborhood hash & lookup tables decompressed at runtime from ARM9 (`FUN_020a3fc0` / `FUN_020a41e4`); pre-placed LEGO Walls (`FUN_0205dfe0` / `FUN_02034b44`) and Bridges (`FUN_0200d8a8`, metatiles `0xD0`/`0xD1`/`0xD5`/`0xDA` + `slot * 15`) are composited directly onto the tilemap in team colors.
 
 ---
 
@@ -127,12 +127,15 @@ You can also pass a custom ROM path, or run the headless 122-map verification te
 .\build\lego_battles_pc.exe --verify-all
 ```
 
-### Viewer Controls
-- **Sidebar**: Filter and select any of the 122 maps, toggle Units & Buildings (`EVNT`), **2D LEGO Sprites** & **Animate**, Collectibles (`EVNT`), Trigger Zones (`!TRIG`), Markers (`!MARK`), Mines (`!MINE`), Tile Grid (`24×16`), Layer 0 Terrain / Layer 2 Continent overlays, the **Tileset Atlas**, the **Blueprints DB**, the **Sprite Sheet Viewer**, the **Audio Jukebox** (98 music tracks & 237 SFX), and the **3D Model Viewer** (orbit & inspect all 39 `.nsbmd` 3D units).
+### Debugger Controls & Full Manual
+See **[DEBUGGER_MANUAL.md](DEBUGGER_MANUAL.md)** for the complete guide to every overlay, inspector readout, keyboard shortcut, and floating tool window (Tileset Atlas, Blueprints DB, Sprite Sheet Viewer, Audio Jukebox, and 3D Model Viewer & Animation Player).
+
+Quick reference:
 - **Pan**: Drag with any mouse button, or use **WASD / Arrow keys**.
 - **Zoom**: **Mouse wheel** (zooms toward cursor) or the sidebar Zoom slider / `Fit Map` / `1:1 Pixels`.
 - **Fullscreen**: **`F11`** or **`Alt+Enter`** (`Esc` exits fullscreen, or closes the app when windowed).
-- **Inspect Tile**: Hover over any map cell to inspect its coordinates, metatile ID, layer values, and underlying 8×8 tile IDs.
+- **3D Model Viewer**: Left-drag to orbit, wheel to zoom, **hold `Ctrl`** to move the window.
+- **Inspect Tile**: Hover over any map cell to inspect its coordinates, metatile ID, terrain/flags/continent layers, trees, walls, bridges, units, buildings, and collectibles.
 
 ---
 

@@ -496,6 +496,40 @@ std::vector<uint8_t> render_map_rgba(const LoadedMap& map, int& out_w, int& out_
         }
     }
 
+    // Build fast grid lookup for pre-placed Bridges (role_cat == 17, matches FUN_0200d8a8):
+    //   uidx 0/1 = Small (3x2 / 2x3), 2/3 = Medium (6x2 / 2x6), 4/5 = Large (9x2 / 2x9).
+    //   Horizontal (h < w): top row = 0xD5 (213), bottom row = 0xDA (218).
+    //   Vertical   (w <= h): left col = 0xD0 (208), right col = 0xD1 (209).
+    //   Team color offset: +slot * 15 (0=Blue, 1=Red, 2=Green).
+    std::vector<uint16_t> bridge_mt_grid;
+    if (show_walls) {
+        for (const auto& u : map.placed_units) {
+            if (u.role_cat != 17) continue;
+            if (bridge_mt_grid.empty()) bridge_mt_grid.assign(grid, 0xFFFFu);
+            const bool is_horiz = ((u.unit_index & 1u) == 0u);
+            int span = 3;
+            if (u.unit_index == 2 || u.unit_index == 3) span = 6;
+            else if (u.unit_index == 4 || u.unit_index == 5) span = 9;
+            const int bw = is_horiz ? span : 2;
+            const int bh = is_horiz ? 2 : span;
+            const uint16_t color_off = static_cast<uint16_t>((u.player_slot <= 2u ? u.player_slot : 0u) * 15u);
+
+            for (int dy = 0; dy < bh; ++dy) {
+                const int by = static_cast<int>(u.y) + dy;
+                if (by < 0 || by >= map.height) continue;
+                for (int dx = 0; dx < bw; ++dx) {
+                    const int bx = static_cast<int>(u.x) + dx;
+                    if (bx < 0 || bx >= map.width) continue;
+                    const uint16_t base_mt = is_horiz
+                                                 ? (dy == 0 ? 0x00D5u : 0x00DAu)
+                                                 : (dx == 0 ? 0x00D0u : 0x00D1u);
+                    bridge_mt_grid[static_cast<size_t>(by) * map.width + bx] =
+                        static_cast<uint16_t>(base_mt + color_off);
+                }
+            }
+        }
+    }
+
     for (int my = 0; my < map.height; ++my) {
         for (int mx = 0; mx < map.width; ++mx) {
             const size_t cell_idx = static_cast<size_t>(my) * map.width + mx;
@@ -503,6 +537,9 @@ std::vector<uint8_t> render_map_rgba(const LoadedMap& map, int& out_w, int& out_
             if (show_trees && cell_idx < map.tree_metatile_ids.size() &&
                 map.tree_layer[cell_idx] != 0 && map.tree_metatile_ids[cell_idx] != 0xFFFFu) {
                 mt_id = map.tree_metatile_ids[cell_idx];
+            }
+            if (!bridge_mt_grid.empty() && bridge_mt_grid[cell_idx] != 0xFFFFu) {
+                mt_id = bridge_mt_grid[cell_idx];
             }
 
             Metatile3x2 mt{};

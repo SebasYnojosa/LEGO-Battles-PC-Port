@@ -1,5 +1,6 @@
 #include "audio/sdat_audio.hpp"
 #include "core/nds_rom.hpp"
+#include "core/pmoc.hpp"
 #include "data/game_data.hpp"
 #include "gfx/model_renderer.hpp"
 #include "gfx/nitro_gfx.hpp"
@@ -103,14 +104,26 @@ bool contains_ci(std::string_view haystack, std::string_view needle) {
     return false;
 }
 
+const char* terrain_type_name(uint8_t val) {
+    switch (val) {
+        case 0: return "Grass";
+        case 1: return "Tree";
+        case 2: return "Dirt";
+        case 3: return "Water";
+        case 4: return "Special";
+        case 5: return "Cliff";
+        default: return "Other";
+    }
+}
+
 ImU32 terrain_debug_color(uint8_t val) {
     switch (val) {
-        case 0: return IM_COL32(30, 110, 240, 110);  // Water
-        case 1: return IM_COL32(220, 200, 90, 110);  // Sand / shallow
-        case 2: return IM_COL32(50, 200, 70, 90);    // Passable ground
-        case 3: return IM_COL32(210, 120, 40, 120);  // Cliff / wall
-        case 4: return IM_COL32(150, 60, 220, 120);  // Special
-        case 5: return IM_COL32(230, 50, 50, 120);   // Impassable / high plateau
+        case 0: return IM_COL32(50, 200, 70, 95);    // Grass (walkable)
+        case 1: return IM_COL32(25, 130, 45, 115);   // Tree
+        case 2: return IM_COL32(210, 185, 110, 105); // Dirt / Bridge (walkable)
+        case 3: return IM_COL32(30, 120, 245, 115);  // Water (ships only)
+        case 4: return IM_COL32(150, 60, 220, 115);  // Special
+        case 5: return IM_COL32(230, 75, 45, 120);   // Cliff / High plateau (impassable)
         default: {
             const uint8_t r = static_cast<uint8_t>((val * 73) & 255);
             const uint8_t g = static_cast<uint8_t>((val * 151) & 255);
@@ -146,6 +159,16 @@ ImU32 player_slot_color(uint8_t slot) {
 }
 
 int run_verify_all(const lb::NdsRom& rom) {
+    // 1. ARM9 Nitro BLZ decompression
+    std::vector<uint8_t> arm9;
+    uint32_t arm9_base = 0;
+    std::string arm9_err;
+    if (!rom.read_arm9_decompressed(arm9, arm9_base, &arm9_err) || arm9.empty()) {
+        std::cerr << "[FAIL] ARM9 BLZ: " << arm9_err << "\n";
+        return 1;
+    }
+
+    // 2. GameData (LOC, Entities.ebp, Factions.fbp)
     lb::GameData game_data;
     std::string gd_err;
     if (!lb::load_game_data_from_rom(rom, game_data, &gd_err)) {
@@ -153,10 +176,13 @@ int run_verify_all(const lb::NdsRom& rom) {
         return 1;
     }
 
+    // 3. Maps, tilesets, tree auto-tiling, walls, and EVNT entity/asset resolution
     const auto maps = rom.list_prefix("Maps/");
     int passed = 0;
     int failed = 0;
     size_t total_units = 0, total_items = 0, total_trigs = 0, total_trees = 0, total_walls = 0;
+    size_t tree_misses = 0;
+    size_t resolved_2d = 0, resolved_3d = 0, resolved_bridge_gate = 0, unresolved_units = 0;
     for (const auto& mp : maps) {
         if (mp.size() < 4 || mp.compare(mp.size() - 4, 4, ".map") != 0) continue;
         lb::LoadedMap loaded;
@@ -173,6 +199,31 @@ int run_verify_all(const lb::NdsRom& rom) {
             failed++;
             continue;
         }
+        for (size_t i = 0; i < loaded.tree_layer.size(); ++i) {
+            if (loaded.tree_layer[i] != 0 && loaded.tree_metatile_ids[i] == 0xFFFFu) {
+                tree_misses++;
+            }
+        }
+        for (const auto& u : loaded.placed_units) {
+            const lb::EntityBlueprint* bp = game_data.find_by_theme_and_role(
+                loaded.tileset_name, u.player_slot, u.role_cat, u.unit_index);
+            if (!bp) {
+                unresolved_units++;
+            } else if (u.role_cat == 17 || u.role_cat == 18) {
+                resolved_bridge_gate++;
+            } else if (bp->asset_path.rfind("Models/", 0) == 0) {
+                if (rom.exists(bp->asset_path + ".nsbmd")) resolved_3d++;
+                else unresolved_units++;
+            } else if (bp->asset_path.rfind("Sprites/", 0) == 0) {
+                const bool ok = rom.exists(bp->asset_path + ".NCBR") ||
+                                rom.exists(bp->asset_path + "_w0.NCBR") ||
+                                rom.exists(bp->asset_path + "_0.NCBR");
+                if (ok) resolved_2d++;
+                else unresolved_units++;
+            } else {
+                unresolved_units++;
+            }
+        }
         total_units += loaded.placed_units.size();
         total_items += loaded.placed_items.size();
         total_trigs += loaded.triggers.size();
@@ -180,15 +231,46 @@ int run_verify_all(const lb::NdsRom& rom) {
         total_walls += loaded.placed_walls.size();
         passed++;
     }
-    std::cout << "Verified " << passed << " maps OK, " << failed << " failed (ROM: "
+
+    // 4. All 2D Sprites/*.NCBR + Sprites/KingFaction.NCLR
+    std::vector<uint8_t> pal_raw;
+    lb::NitroPalette faction_pal;
+    if (!rom.read_file("Sprites/KingFaction.NCLR", pal_raw) || !lb::parse_nclr(pal_raw, faction_pal)) {
+        std::cerr << "[FAIL] Sprites/KingFaction.NCLR\n";
+        return 1;
+    }
+    size_t ncbr_total = 0, ncbr_ok = 0;
+    for (const auto& p : rom.list_prefix("Sprites/")) {
+        if (p.size() < 5) continue;
+        std::string tail = p.substr(p.size() - 5);
+        for (char& c : tail) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (tail != ".ncbr") continue;
+        ncbr_total++;
+        std::vector<uint8_t> raw, dec;
+        lb::NitroTilesetGfx gfx;
+        if (rom.read_file(p, raw) && lb::decompress_pmoc_if_needed(raw, dec) && lb::parse_ncgr(dec, gfx) &&
+            gfx.tiles_x > 0 && gfx.tiles_y > 0) {
+            ncbr_ok++;
+        } else {
+            std::cerr << "[FAIL] NCBR " << p << "\n";
+        }
+    }
+
+    std::cout << "ARM9 BLZ: decompressed " << arm9.size() << " B @ 0x" << std::hex << arm9_base << std::dec << " OK\n"
+              << "Verified " << passed << " maps OK, " << failed << " failed (ROM: "
               << rom.title() << " / " << rom.game_code() << ")\n"
               << "GameData: " << game_data.loc_strings.size() << " strings, "
               << game_data.entities.size() << " entities, "
               << game_data.factions.size() << " factions\n"
-              << "Map objects: " << total_units << " units/bldgs, "
+              << "Map objects: " << total_units << " units/bldgs ("
+              << resolved_2d << " 2D, " << resolved_3d << " 3D, " << resolved_bridge_gate
+              << " bridges/gates, " << unresolved_units << " unresolved), "
               << total_items << " collectibles, " << total_trigs << " triggers, "
-              << total_trees << " trees, " << total_walls << " walls\n";
+              << total_trees << " trees (" << tree_misses << " misses), " << total_walls << " walls\n"
+              << "2D Sprites: " << ncbr_ok << "/" << ncbr_total << " NCBR sheets + KingFaction.NCLR ("
+              << faction_pal.colors.size() << " colors) OK\n";
 
+    // 5. Audio SDAT (STRM music + SWAR/SWAV SFX)
     lb::SdatAudioEngine audio;
     std::string aerr;
     if (!audio.load_from_rom(rom, &aerr)) {
@@ -208,6 +290,7 @@ int run_verify_all(const lb::NdsRom& rom) {
     std::cout << "Audio SDAT: " << strm_ok << "/" << audio.streams().size() << " music streams, "
               << swav_ok << " SFX waveforms decoded OK\n";
 
+    // 6. 3D NSBMD models & NSBCA skeletal animations
     size_t mdl_total = 0, mdl_ok = 0, mdl_tris = 0, mdl_tex = 0;
     size_t anim_total = 0, anim_ok = 0, anim_frames = 0;
     for (const auto& f : rom.files()) {
@@ -242,7 +325,9 @@ int run_verify_all(const lb::NdsRom& rom) {
               << mdl_tris << " triangles, " << mdl_tex << " textures)\n";
     std::cout << "3D NSBCA: " << anim_ok << "/" << anim_total << " animations decoded OK ("
               << anim_frames << " total frames)\n";
-    return (failed == 0 && strm_ok == audio.streams().size() && mdl_ok == mdl_total && anim_ok == anim_total) ? 0 : 1;
+    return (failed == 0 && tree_misses == 0 && unresolved_units == 0 &&
+            ncbr_ok == ncbr_total && strm_ok == audio.streams().size() &&
+            mdl_ok == mdl_total && anim_ok == anim_total) ? 0 : 1;
 }
 
 } // namespace
@@ -318,7 +403,7 @@ int main(int argc, char** argv) {
     }
 
     SDL_Window* window = SDL_CreateWindow(
-        "LEGO Battles PC Port — Map Viewer",
+        "LEGO Battles PC Port — Debugger",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         init_w, init_h,
         SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI
@@ -393,6 +478,7 @@ int main(int argc, char** argv) {
     int selected_map_idx = 0;
     std::string status_msg;
 
+    constexpr float kSidebarWidth = 336.0f;
     float cam_x = 0.0f;
     float cam_y = 0.0f;
     float zoom = 1.0f;
@@ -404,14 +490,13 @@ int main(int argc, char** argv) {
     };
 
     auto fit_camera = [&](int win_w, int win_h) {
-        const float sidebar_w = 300.0f;
-        const float view_w = std::max(200.0f, static_cast<float>(win_w) - sidebar_w);
+        const float view_w = std::max(200.0f, static_cast<float>(win_w) - kSidebarWidth);
         const float view_h = std::max(200.0f, static_cast<float>(win_h));
         if (map_tex.width > 0 && map_tex.height > 0) {
             const float zx = view_w / static_cast<float>(map_tex.width);
             const float zy = view_h / static_cast<float>(map_tex.height);
             zoom = std::clamp(std::min(zx, zy) * 0.95f, 0.25f, 4.0f);
-            cam_x = sidebar_w + (view_w - map_tex.width * zoom) * 0.5f;
+            cam_x = kSidebarWidth + (view_w - map_tex.width * zoom) * 0.5f;
             cam_y = (view_h - map_tex.height * zoom) * 0.5f;
         }
     };
@@ -638,11 +723,11 @@ int main(int argc, char** argv) {
             const ImU32 grid_col = IM_COL32(255, 255, 255, 55);
             const float vis_y0 = std::max(0.0f, p0.y);
             const float vis_y1 = std::min(static_cast<float>(win_h), p1.y);
-            const float vis_x0 = std::max(300.0f, p0.x);
+            const float vis_x0 = std::max(kSidebarWidth, p0.x);
             const float vis_x1 = std::min(static_cast<float>(win_w), p1.x);
             for (int mx = 0; mx <= current_map.width; ++mx) {
                 const float x = cam_x + mx * cell_w;
-                if (x >= 300.0f && x <= win_w) bg->AddLine(ImVec2(x, vis_y0), ImVec2(x, vis_y1), grid_col);
+                if (x >= kSidebarWidth && x <= win_w) bg->AddLine(ImVec2(x, vis_y0), ImVec2(x, vis_y1), grid_col);
             }
             for (int my = 0; my <= current_map.height; ++my) {
                 const float y = cam_y + my * cell_h;
@@ -657,7 +742,7 @@ int main(int argc, char** argv) {
                 const float y0 = cam_y + std::min(tz.y0, tz.y1) * cell_h;
                 const float x1 = cam_x + (std::max(tz.x0, tz.x1) + 1) * cell_w;
                 const float y1 = cam_y + (std::max(tz.y0, tz.y1) + 1) * cell_h;
-                if (x1 < 300.0f || x0 > win_w || y1 < 0.0f || y0 > win_h) continue;
+                if (x1 < kSidebarWidth || x0 > win_w || y1 < 0.0f || y0 > win_h) continue;
                 bg->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(60, 235, 190, 45));
                 bg->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(60, 245, 200, 210), 0.0f, 0, 2.0f);
                 char lbl[24];
@@ -672,7 +757,7 @@ int main(int argc, char** argv) {
             for (const auto& it : current_map.placed_items) {
                 const float cx = cam_x + (it.x + 0.5f) * cell_w;
                 const float cy = cam_y + (it.y + 0.5f) * cell_h;
-                if (cx + 24.0f * zoom < 300.0f || cx - 24.0f * zoom > win_w ||
+                if (cx + 24.0f * zoom < kSidebarWidth || cx - 24.0f * zoom > win_w ||
                     cy + 24.0f * zoom < 0.0f || cy - 24.0f * zoom > win_h) continue;
 
                 bool drew_item = false;
@@ -709,14 +794,14 @@ int main(int argc, char** argv) {
                 const auto& u = current_map.placed_units[idx];
                 const float cx = cam_x + (u.x + 0.5f) * cell_w;
                 const float cy = cam_y + (u.y + 0.5f) * cell_h;
-                if (cx + 150.0f * zoom < 300.0f || cx - 150.0f * zoom > win_w ||
+                if (cx + 150.0f * zoom < kSidebarWidth || cx - 150.0f * zoom > win_w ||
                     cy + 150.0f * zoom < 0.0f || cy - 150.0f * zoom > win_h) {
                     continue;
                 }
 
                 const lb::EntityBlueprint* bp = resolved_units[idx].bp;
-                bool drew_sprite = false;
-                if (show_2d_sprites && bp != nullptr) {
+                bool drew_sprite = (u.role_cat == 17 && show_walls); // Bridges are rendered directly as tileset metatiles
+                if (!drew_sprite && show_2d_sprites && bp != nullptr) {
                     lb::SpriteDrawSpec spec{};
                     const int subpal = lb::SpriteBank::subpalette_for_slot(u.player_slot);
                     // Offset each unit's animation phase slightly so armies don't walk in robotic lockstep
@@ -775,7 +860,7 @@ int main(int argc, char** argv) {
             for (const auto& pt : current_map.markers) {
                 const float cx = cam_x + (pt.x + 0.5f) * cell_w;
                 const float cy = cam_y + (pt.y + 0.5f) * cell_h;
-                if (cx + 40.0f < 300.0f || cx - mr > win_w || cy + mr < 0.0f || cy - mr > win_h) continue;
+                if (cx + 40.0f < kSidebarWidth || cx - mr > win_w || cy + mr < 0.0f || cy - mr > win_h) continue;
                 bg->AddCircleFilled(ImVec2(cx, cy), mr, IM_COL32(255, 220, 40, 220));
                 bg->AddCircle(ImVec2(cx, cy), mr, IM_COL32(20, 20, 20, 255), 0, 1.5f);
                 if (zoom >= 0.8f) {
@@ -790,7 +875,7 @@ int main(int argc, char** argv) {
             for (const auto& pt : current_map.mines) {
                 const float cx = cam_x + (pt.x + 0.5f) * cell_w;
                 const float cy = cam_y + (pt.y + 0.5f) * cell_h;
-                if (cx + 50.0f < 300.0f || cx - r > win_w || cy + r < 0.0f || cy - r > win_h) continue;
+                if (cx + 50.0f < kSidebarWidth || cx - r > win_w || cy + r < 0.0f || cy - r > win_h) continue;
                 bg->AddRectFilled(ImVec2(cx - r, cy - r), ImVec2(cx + r, cy + r), IM_COL32(50, 230, 255, 220));
                 bg->AddRect(ImVec2(cx - r, cy - r), ImVec2(cx + r, cy + r), IM_COL32(0, 0, 0, 255), 0.0f, 0, 1.5f);
                 if (zoom >= 0.8f) {
@@ -818,13 +903,15 @@ int main(int argc, char** argv) {
 
         // Left Sidebar UI
         ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(300.0f, static_cast<float>(win_h)), ImGuiCond_Always);
-        ImGui::Begin("LEGO Battles Map Viewer", nullptr,
+        ImGui::SetNextWindowSize(ImVec2(kSidebarWidth, static_cast<float>(win_h)), ImGuiCond_Always);
+        ImGui::Begin("LEGO Battles Debugger", nullptr,
                      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse);
 
         ImGui::Text("ROM: %s (%s)", rom.title().c_str(), rom.game_code().c_str());
         ImGui::TextDisabled("%.0f FPS | CPU %.2fms | Swap %.2fms", io.Framerate, last_cpu_ms, last_swap_ms);
-        ImGui::TextDisabled("GPU: %s", gl_renderer.c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("GPU: %s", gl_renderer.c_str());
+        ImGui::PopStyleColor();
         const char* sync_items[] = {"Driver VSync", "DWM Sync", "Uncapped"};
         ImGui::SetNextItemWidth(160.0f);
         if (ImGui::Combo("Sync", &sync_mode, sync_items, 3)) {
@@ -832,109 +919,142 @@ int main(int argc, char** argv) {
         }
         ImGui::Separator();
 
-        // Map metadata
-        ImGui::Text("Map: %s", current_map.stem.c_str());
-        ImGui::Text("Size: %ux%u cells (%dx%d px)", current_map.width, current_map.height, map_tex.width, map_tex.height);
-        ImGui::Text("Tileset: %s", current_map.tileset_name.c_str());
-        ImGui::Text("Units/Bldgs: %zu | Items: %zu | Trigs: %zu",
-                    current_map.placed_units.size(), current_map.placed_items.size(), current_map.triggers.size());
+        // Map metadata (compact, zero clipping)
+        ImGui::Text("Map: %s  (%ux%u | %s)", current_map.stem.c_str(),
+                    current_map.width, current_map.height, current_map.tileset_name.c_str());
+        ImGui::TextDisabled("Units: %zu | Items: %zu | Trigs: %zu",
+                            current_map.placed_units.size(), current_map.placed_items.size(), current_map.triggers.size());
         ImGui::TextDisabled("Trees: %zu | Walls: %zu | Mines: %zu",
                             current_map.tree_count, current_map.placed_walls.size(), current_map.mines.size());
 
-        ImGui::Separator();
+        ImGui::SetNextItemWidth(175.0f);
         ImGui::SliderFloat("Zoom", &zoom, 0.25f, 6.0f, "%.2fx");
         if (ImGui::Button("Fit Map")) fit_camera(win_w, win_h);
         ImGui::SameLine();
         if (ImGui::Button("1:1 Pixels")) {
             zoom = 1.0f;
-            cam_x = 310.0f;
+            cam_x = kSidebarWidth + 10.0f;
             cam_y = 10.0f;
         }
 
-        if (ImGui::Checkbox("Trees / Crystals", &show_trees)) {
-            rebuild_map_texture();
-        }
-        ImGui::SameLine();
-        if (ImGui::Checkbox("Walls (EVNT)", &show_walls)) {
-            rebuild_map_texture();
-        }
-        ImGui::Checkbox("Units & Buildings (EVNT)", &show_units);
-        if (show_units) {
-            ImGui::Indent(12.0f);
-            ImGui::Checkbox("2D LEGO Sprites", &show_2d_sprites);
-            ImGui::SameLine();
-            ImGui::Checkbox("Animate", &animate_sprites);
-            ImGui::Checkbox("Unit Labels", &show_unit_labels);
-            ImGui::Unindent(12.0f);
-        }
-        ImGui::Checkbox("Collectibles (EVNT)", &show_items);
-        ImGui::SameLine();
-        ImGui::Checkbox("Triggers (!TRIG)", &show_triggers);
-        ImGui::Checkbox("Markers (!MARK)", &show_markers);
-        ImGui::SameLine();
-        ImGui::Checkbox("Mines (!MINE)", &show_mines);
-        ImGui::Checkbox("Tile Grid (24x16)", &show_grid);
-        ImGui::Checkbox("Terrain Overlay (L0)", &show_terrain_overlay);
-        ImGui::SameLine();
-        ImGui::Checkbox("Continents (L2)", &show_continent_overlay);
-        ImGui::Checkbox("Tileset Atlas", &show_atlas);
-        ImGui::SameLine();
-        ImGui::Checkbox("Blueprints DB", &show_blueprints);
-        ImGui::Checkbox("Sprite Sheet Viewer", &show_sprite_viewer);
-        ImGui::SameLine();
-        ImGui::Checkbox("Audio Jukebox", &show_jukebox);
-        ImGui::Checkbox("3D Model Viewer (NSBMD)", &show_model_viewer);
+        // Map Layers & Overlays (clean 2-column grid, never clips)
+        if (ImGui::CollapsingHeader("Map Layers & Overlays", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ImGui::BeginTable("LayersTbl", 2, ImGuiTableFlags_SizingStretchSame)) {
+                ImGui::TableNextColumn();
+                if (ImGui::Checkbox("Trees / Crystals", &show_trees)) rebuild_map_texture();
+                ImGui::TableNextColumn();
+                if (ImGui::Checkbox("Walls & Bridges", &show_walls)) rebuild_map_texture();
 
-        // Hover inspector
-        ImGui::Separator();
-        ImGui::Text("Tile & Object Inspector");
-        if (hover_x >= 0 && hover_y >= 0) {
-            const size_t idx = static_cast<size_t>(hover_y) * current_map.width + hover_x;
-            const uint16_t mt_id = current_map.metatile_ids[idx];
-            const bool is_detail = mt_id >= lb::kDetailTileOffset;
-            ImGui::Text("Cell: (%d, %d) | Metatile: %u (%s)", hover_x, hover_y, mt_id, is_detail ? "Detail" : "Base");
-            ImGui::Text("L0 Terrain: %u | L1 Flags: 0x%02X | L2 Cont: %u",
-                        current_map.terrain_layer[idx],
-                        current_map.flags_layer[idx],
-                        current_map.continent_layer[idx]);
-            if (idx < current_map.tree_layer.size() && current_map.tree_layer[idx] != 0) {
-                ImGui::TextColored(ImVec4(0.45f, 0.92f, 0.45f, 1.0f), "Tree / Crystal (Auto-tile #%u)",
-                                   current_map.tree_metatile_ids[idx]);
+                ImGui::TableNextColumn();
+                ImGui::Checkbox("Units & Bldgs", &show_units);
+                ImGui::TableNextColumn();
+                ImGui::Checkbox("Collectibles", &show_items);
+                ImGui::EndTable();
             }
-            for (const auto& w : current_map.placed_walls) {
-                if (w.x == hover_x && w.y == hover_y) {
-                    ImGui::TextColored(ImVec4(0.40f, 0.78f, 1.0f, 1.0f), "LEGO Wall (Slot %u, Grp %u)",
-                                       w.player_slot, w.group_id);
+            if (show_units) {
+                ImGui::Indent(14.0f);
+                ImGui::Checkbox("Sprites", &show_2d_sprites);
+                ImGui::SameLine();
+                ImGui::Checkbox("Animate", &animate_sprites);
+                ImGui::SameLine();
+                ImGui::Checkbox("Labels", &show_unit_labels);
+                ImGui::Unindent(14.0f);
+            }
+            if (ImGui::BeginTable("OverlaysTbl", 2, ImGuiTableFlags_SizingStretchSame)) {
+                ImGui::TableNextColumn(); ImGui::Checkbox("Triggers (!TRIG)", &show_triggers);
+                ImGui::TableNextColumn(); ImGui::Checkbox("Markers (!MARK)", &show_markers);
+
+                ImGui::TableNextColumn(); ImGui::Checkbox("Mines (!MINE)", &show_mines);
+                ImGui::TableNextColumn(); ImGui::Checkbox("Tile Grid (24x16)", &show_grid);
+
+                ImGui::TableNextColumn(); ImGui::Checkbox("Terrain (L0)", &show_terrain_overlay);
+                ImGui::TableNextColumn(); ImGui::Checkbox("Continents (L2)", &show_continent_overlay);
+                ImGui::EndTable();
+            }
+        }
+
+        // Floating Asset & Debug Tools (clean 2-column grid)
+        if (ImGui::CollapsingHeader("Debug Tools", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ImGui::BeginTable("ToolsTbl", 2, ImGuiTableFlags_SizingStretchSame)) {
+                ImGui::TableNextColumn(); ImGui::Checkbox("Tileset Atlas", &show_atlas);
+                ImGui::TableNextColumn(); ImGui::Checkbox("Blueprints DB", &show_blueprints);
+
+                ImGui::TableNextColumn(); ImGui::Checkbox("Sprite Viewer", &show_sprite_viewer);
+                ImGui::TableNextColumn(); ImGui::Checkbox("Audio Jukebox", &show_jukebox);
+
+                ImGui::TableNextColumn(); ImGui::Checkbox("3D Model Viewer", &show_model_viewer);
+                ImGui::EndTable();
+            }
+        }
+
+        // Hover inspector (compact + wrapped, never clips)
+        if (ImGui::CollapsingHeader("Tile & Object Inspector", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (hover_x >= 0 && hover_y >= 0) {
+                const size_t idx = static_cast<size_t>(hover_y) * current_map.width + hover_x;
+                const uint16_t mt_id = current_map.metatile_ids[idx];
+                const bool is_detail = mt_id >= lb::kDetailTileOffset;
+                const uint8_t l0 = current_map.terrain_layer[idx];
+                ImGui::Text("Cell (%d, %d) | MT #%u (%s)", hover_x, hover_y, mt_id, is_detail ? "Detail" : "Base");
+                ImGui::Text("L0: %u (%s) | L1: 0x%02X | L2: %u",
+                            l0, terrain_type_name(l0),
+                            current_map.flags_layer[idx],
+                            current_map.continent_layer[idx]);
+                if (idx < current_map.tree_layer.size() && current_map.tree_layer[idx] != 0) {
+                    ImGui::TextColored(ImVec4(0.45f, 0.92f, 0.45f, 1.0f), "Tree / Crystal (Auto-tile #%u)",
+                                       current_map.tree_metatile_ids[idx]);
                 }
-            }
-            for (size_t i = 0; i < current_map.placed_units.size(); ++i) {
-                const auto& u = current_map.placed_units[i];
-                if (u.x == hover_x && u.y == hover_y) {
-                    const lb::EntityBlueprint* bp = resolved_units[i].bp;
-                    ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f), "Unit/Bldg: %s (Slot %u, Grp %u)",
-                                       resolved_units[i].label,
-                                       u.player_slot, u.group_id);
-                    if (bp) {
-                        ImGui::TextDisabled("  %s | HP:%u Cost:%u Rng:%u",
-                                            bp->internal_name.c_str(), bp->max_hp, bp->cost, bp->attack_range);
-                        ImGui::TextDisabled("  Asset: %s", bp->asset_path.c_str());
+                for (const auto& w : current_map.placed_walls) {
+                    if (w.x == hover_x && w.y == hover_y) {
+                        ImGui::TextColored(ImVec4(0.40f, 0.78f, 1.0f, 1.0f), "LEGO Wall (Slot %u, Grp %u)",
+                                           w.player_slot, w.group_id);
                     }
                 }
-            }
-            for (const auto& it : current_map.placed_items) {
-                if (it.x == hover_x && it.y == hover_y) {
-                    ImGui::TextColored(ImVec4(0.90f, 0.55f, 1.0f, 1.0f), "Item Slot #%u: %s (Grp %u)",
-                                       it.collectible_id, lb::SpriteBank::collectible_slot_name(it.collectible_id), it.group_id);
+                for (size_t i = 0; i < current_map.placed_units.size(); ++i) {
+                    const auto& u = current_map.placed_units[i];
+                    bool hit = (u.x == hover_x && u.y == hover_y);
+                    if (!hit && u.role_cat == 17) {
+                        const bool is_horiz = ((u.unit_index & 1u) == 0u);
+                        const int span = (u.unit_index == 2 || u.unit_index == 3) ? 6
+                                       : (u.unit_index == 4 || u.unit_index == 5) ? 9 : 3;
+                        const int bw = is_horiz ? span : 2;
+                        const int bh = is_horiz ? 2 : span;
+                        hit = (hover_x >= u.x && hover_x < u.x + bw && hover_y >= u.y && hover_y < u.y + bh);
+                    }
+                    if (hit) {
+                        const lb::EntityBlueprint* bp = resolved_units[i].bp;
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.85f, 1.0f, 1.0f));
+                        ImGui::TextWrapped("%s (Slot %u, Grp %u)", resolved_units[i].label, u.player_slot, u.group_id);
+                        ImGui::PopStyleColor();
+                        if (bp) {
+                            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                            ImGui::TextWrapped("%s | HP:%u Cost:%u Rng:%u",
+                                               bp->internal_name.c_str(), bp->max_hp, bp->cost, bp->attack_range);
+                            if (!bp->asset_path.empty()) {
+                                ImGui::TextWrapped("Asset: %s", bp->asset_path.c_str());
+                            }
+                            ImGui::PopStyleColor();
+                        }
+                    }
                 }
+                for (const auto& it : current_map.placed_items) {
+                    if (it.x == hover_x && it.y == hover_y) {
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.90f, 0.55f, 1.0f, 1.0f));
+                        ImGui::TextWrapped("Item #%u: %s (Grp %u)",
+                                           it.collectible_id, lb::SpriteBank::collectible_slot_name(it.collectible_id), it.group_id);
+                        ImGui::PopStyleColor();
+                    }
+                }
+            } else {
+                ImGui::TextDisabled("Hover over map to inspect tile/objects...");
             }
-        } else {
-            ImGui::TextDisabled("Hover over map to inspect tile/objects...");
         }
 
         // Map selector list
         ImGui::Separator();
-        ImGui::InputTextWithHint("##filter", "Filter maps (e.g. ck1, mp, pi)...", filter_buf, sizeof(filter_buf));
-        if (ImGui::BeginChild("MapList", ImVec2(0, 0), true)) {
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputTextWithHint("##filter", "Filter 122 maps (e.g. ck1, mp, pi)...", filter_buf, sizeof(filter_buf));
+        const float map_list_h = std::max(120.0f, ImGui::GetContentRegionAvail().y);
+        if (ImGui::BeginChild("MapList", ImVec2(0, map_list_h), true)) {
             for (int i = 0; i < static_cast<int>(map_paths.size()); ++i) {
                 if (!contains_ci(map_paths[i], filter_buf)) continue;
                 const bool is_sel = (i == selected_map_idx);
@@ -1041,7 +1161,7 @@ int main(int argc, char** argv) {
 
         // Optional floating Interactive 3D Model Viewer (all 39 Models/*.nsbmd)
         if (show_model_viewer) {
-            ImGui::SetNextWindowSize(ImVec2(780, 540), ImGuiCond_FirstUseEver);
+            ImGui::SetNextWindowSize(ImVec2(840, 560), ImGuiCond_FirstUseEver);
             const ImGuiWindowFlags mv_win_flags = io.KeyCtrl ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoMove;
             if (ImGui::Begin("3D Model Viewer (Models/*.nsbmd)", &show_model_viewer, mv_win_flags)) {
                 ImGui::BeginChild("MvLeft", ImVec2(220, 0), true);
@@ -1176,8 +1296,7 @@ int main(int argc, char** argv) {
                                     up->model.model_name.c_str(),
                                     up->model.total_triangles(),
                                     up->model.textures.size());
-                        ImGui::SameLine();
-                        ImGui::TextDisabled("(Drag: Orbit | Wheel: Zoom | Hold Ctrl: Move Window)");
+                        ImGui::TextDisabled("Drag: Orbit | Wheel: Zoom | Hold Ctrl: Move Window");
                         const ImVec2 avail = ImGui::GetContentRegionAvail();
                         const int vw = std::max(128, static_cast<int>(avail.x));
                         const int vh = std::max(128, static_cast<int>(avail.y));
