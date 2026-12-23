@@ -1,0 +1,19 @@
+# Never commit copyrighted ROMs or extracted game assets
+*.nds
+extracted/
+*.sav
+
+# Build directories & IDE files
+build/
+out/
+.vs/
+.vscode/
+*.user
+*.suo
+*.pdb
+*.ilk
+
+# Ghidra projects (keep scripts, ignore binary repos)
+ghidra_proj/
+*.gpr
+*.rep/
