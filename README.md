@@ -24,7 +24,7 @@ All game assets (maps, tilesets, palettes, blueprints, sprites, 3D models, audio
   - [x] Native C++ loaders (`src/data/game_data.*`, `src/map/map_loader.*`) for `LOC`, `Entities.ebp`, `Factions.fbp`, and `.map` `EVNT`/`!TRIG` — renders **4,216 pre-placed units/buildings**, **4,607 collectibles**, and **154 trigger zones** across all 122 maps, plus an interactive **Blueprints & Factions DB** window
   - [x] 2D LEGO sprite & animation renderer (`src/gfx/sprite_bank.*`): decodes all 4bpp linear `Sprites/*.NCBR` sheets with `Sprites/KingFaction.NCLR` 6-color team palettes, rendering Y-sorted animated minifigs & all 10 building types directly on maps + a floating **Sprite Sheet Viewer**
   - [x] Native SDAT audio engine (`src/audio/sdat_audio.*`): decodes & plays all **98 `STRM` music tracks** (planar PCM8/PCM16/IMA-ADPCM) and **237 `SWAV` sound effects** across 8 wave banks via SDL2 audio mixer + an **Audio Jukebox** window
-  - [x] Native 3D `NSBMD` (`BMD0`/`MDL0`/`TEX0`/`SBC`) decoder & OpenGL FBO 3D renderer (`src/gfx/nsbmd.*`, `src/gfx/model_renderer.*`): decodes all **39 3D unit models** (`6,151` triangles, `39` textures), renders them both in an interactive **3D Model Viewer** and as isometric 3D units directly on the maps
+  - [x] Native 3D `NSBMD` (`BMD0`/`MDL0`/`TEX0`/`SBC`) & `NSBCA` (`BCA0`/`JNT0`) skeletal animation engine + OpenGL FBO renderer (`src/gfx/nsbmd.*`, `src/gfx/nsbca.*`, `src/gfx/model_renderer.*`): decodes all **39 3D unit models** (`6,151` triangles, `39` textures) and **39 skeletal animations** (`Idle`/`Move`/`Attack` clips from ARM9 `0x02142864`) with authentic `KingFaction.NCLR` 6-color team palette recoloring, an interactive **3D Model Viewer & Animation Player**, and live animated isometric 3D units on the maps
 - [ ] **Milestone 4 — Playable Native RTS Simulation (`Battles::Sim`)**
   - Pathfinding (`AstarPlotter`), unit commands, combat, economy, spells, and mission scripts
 
@@ -55,9 +55,10 @@ lego-battles/
 │   ├── data/
 │   │   └── game_data.hpp/.cpp # LOC/*.lng, BP/Entities.ebp, and BP/Factions.fbp loaders
 │   ├── gfx/
-│   │   ├── model_renderer.hpp/.cpp # OpenGL FBO 3D orbit viewer & isometric map icon baker
+│   │   ├── model_renderer.hpp/.cpp # OpenGL FBO 3D orbit viewer & animated isometric map icon baker
 │   │   ├── nitro_gfx.hpp/.cpp      # NCLR palette & NCGR tile decoders
-│   │   ├── nsbmd.hpp/.cpp          # Nintendo DS BMD0 (MDL0/TEX0/SBC/GX DL) 3D model parser
+│   │   ├── nsbca.hpp/.cpp          # Nintendo DS BCA0/JNT0 3D skeletal animation & ARM9 clip decoder
+│   │   ├── nsbmd.hpp/.cpp          # Nintendo DS BMD0 (MDL0/TEX0/SBC/GX DL) 3D model parser & rigger
 │   │   └── sprite_bank.hpp/.cpp    # 4bpp NCBR sprite sheet loader, team palettes & animations
 │   ├── map/
 │   │   └── map_loader.hpp/.cpp # MAPTERR, .tbp metatiles, EVNT/!TRIG/!MARK/!MINE loader & renderer

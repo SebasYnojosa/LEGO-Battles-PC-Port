@@ -3,6 +3,7 @@
 #include "data/game_data.hpp"
 #include "gfx/model_renderer.hpp"
 #include "gfx/nitro_gfx.hpp"
+#include "gfx/nsbca.hpp"
 #include "gfx/nsbmd.hpp"
 #include "gfx/sprite_bank.hpp"
 #include "map/map_loader.hpp"
@@ -205,6 +206,7 @@ int run_verify_all(const lb::NdsRom& rom) {
               << swav_ok << " SFX waveforms decoded OK\n";
 
     size_t mdl_total = 0, mdl_ok = 0, mdl_tris = 0, mdl_tex = 0;
+    size_t anim_total = 0, anim_ok = 0, anim_frames = 0;
     for (const auto& f : rom.files()) {
         if (f.path.size() >= 6) {
             std::string tail = f.path.substr(f.path.size() - 6);
@@ -220,12 +222,24 @@ int run_verify_all(const lb::NdsRom& rom) {
                 } else {
                     std::cerr << "[FAIL] NSBMD " << f.path << ": " << merr << "\n";
                 }
+            } else if (tail == ".nsbca") {
+                anim_total++;
+                lb::NsbcaAnim a;
+                std::string anim_err;
+                if (lb::load_nsbca_from_rom(rom, f.path, a, &anim_err)) {
+                    anim_ok++;
+                    anim_frames += static_cast<size_t>(a.num_frames);
+                } else {
+                    std::cerr << "[FAIL] NSBCA " << f.path << ": " << anim_err << "\n";
+                }
             }
         }
     }
     std::cout << "3D NSBMD: " << mdl_ok << "/" << mdl_total << " models decoded OK ("
               << mdl_tris << " triangles, " << mdl_tex << " textures)\n";
-    return (failed == 0 && strm_ok == audio.streams().size() && mdl_ok == mdl_total) ? 0 : 1;
+    std::cout << "3D NSBCA: " << anim_ok << "/" << anim_total << " animations decoded OK ("
+              << anim_frames << " total frames)\n";
+    return (failed == 0 && strm_ok == audio.streams().size() && mdl_ok == mdl_total && anim_ok == anim_total) ? 0 : 1;
 }
 
 } // namespace
@@ -342,7 +356,7 @@ int main(int argc, char** argv) {
     }
 
     lb::ModelRenderer3D model_renderer;
-    if (!model_renderer.init(&err)) {
+    if (!model_renderer.init(rom, &err)) {
         std::cerr << "Warning: ModelRenderer3D init failed: " << err << "\n";
     }
 
@@ -354,7 +368,13 @@ int main(int argc, char** argv) {
             if (tail == ".nsbmd") nsbmd_paths.push_back(f.path);
         }
     }
-    std::sort(nsbmd_paths.begin(), nsbmd_paths.end());
+    // Sort real Models/*.nsbmd first, leftover root dev copies last
+    std::sort(nsbmd_paths.begin(), nsbmd_paths.end(), [](const std::string& a, const std::string& b) {
+        const bool am = (a.rfind("Models/", 0) == 0);
+        const bool bm = (b.rfind("Models/", 0) == 0);
+        if (am != bm) return am > bm;
+        return a < b;
+    });
 
     lb::LoadedMap current_map;
     GlTexture map_tex;
@@ -478,6 +498,12 @@ int main(int argc, char** argv) {
     int sv_selected_idx = 0;
     int sv_team_idx = 1; // 0=Red, 1=Blue, 2=Green, 3=Gold, 4=Purple, 5=White
     int mv_selected_idx = 0;
+    int mv_last_model_idx = -1;
+    int mv_team_idx = 1; // 0=Red, 1=Blue, 2=Green, 3=Gold, 4=Purple, 5=White
+    int mv_clip_idx = 0;
+    bool mv_anim_playing = true;
+    float mv_anim_frame = 0.0f;
+    int mv_speed_idx = 1; // 0=0.5x, 1=1.0x (30fps), 2=1.5x, 3=2.0x
     float mv_yaw = 35.0f;
     float mv_pitch = 22.0f;
     float mv_dist = 3.0f;
@@ -675,7 +701,8 @@ int main(int argc, char** argv) {
                         bg->AddImage(static_cast<ImTextureID>(spec.tex_id), ImVec2(x0, y0), ImVec2(x0 + dw, y0 + dh), uv0, uv1);
                         drew_sprite = true;
                     } else if (bp->asset_path.rfind("Models/", 0) == 0) {
-                        const GLuint icon = model_renderer.get_map_icon_texture(rom, bp->asset_path);
+                        const GLuint icon = model_renderer.get_map_icon_texture(
+                            rom, bp->asset_path, subpal, anim_time, animate_sprites);
                         if (icon != 0) {
                             const float sz = 54.0f * zoom;
                             const float x0 = cx - sz * 0.5f;
@@ -981,6 +1008,11 @@ int main(int argc, char** argv) {
 
                 ImGui::SameLine();
                 ImGui::BeginChild("MvRight", ImVec2(0, 0), false);
+                static const char* mv_team_names[] = {"Red (Pal 0)", "Blue (Pal 2)", "Green (Pal 4)", "Gold (Pal 6)", "Purple (Pal 8)", "White (Pal 10)"};
+                static const int mv_team_subpals[] = {0, 2, 4, 6, 8, 10};
+                ImGui::SetNextItemWidth(135.0f);
+                ImGui::Combo("Team", &mv_team_idx, mv_team_names, 6);
+                ImGui::SameLine();
                 ImGui::Checkbox("Auto-Rotate", &mv_autorotate);
                 ImGui::SameLine();
                 ImGui::Checkbox("Lighting", &mv_lighting);
@@ -999,8 +1031,98 @@ int main(int argc, char** argv) {
                 }
 
                 if (mv_selected_idx >= 0 && mv_selected_idx < static_cast<int>(nsbmd_paths.size())) {
-                    const lb::UploadedNsbmd* up = model_renderer.get_model(rom, nsbmd_paths[static_cast<size_t>(mv_selected_idx)]);
+                    lb::UploadedNsbmd* up = model_renderer.get_model(rom, nsbmd_paths[static_cast<size_t>(mv_selected_idx)]);
                     if (up) {
+                        int render_frame = -1;
+                        if (up->has_anim && !up->anim.clips.empty()) {
+                            if (mv_last_model_idx != mv_selected_idx) {
+                                mv_last_model_idx = mv_selected_idx;
+                                // Default to Idle if animated, else first animated clip (e.g. Move) so the viewer feels alive
+                                mv_clip_idx = 0;
+                                if (up->anim.clips[0].frame_count() <= 1) {
+                                    for (size_t ci = 1; ci < up->anim.clips.size(); ++ci) {
+                                        if (up->anim.clips[ci].frame_count() > 1) {
+                                            mv_clip_idx = static_cast<int>(ci);
+                                            break;
+                                        }
+                                    }
+                                }
+                                mv_anim_frame = static_cast<float>(up->anim.clips[static_cast<size_t>(mv_clip_idx)].start_frame);
+                                mv_anim_playing = true;
+                            }
+                            mv_clip_idx = std::clamp(mv_clip_idx, 0, static_cast<int>(up->anim.clips.size()) - 1);
+                            const auto& clip = up->anim.clips[static_cast<size_t>(mv_clip_idx)];
+
+                            static const char* speed_labels[] = {"0.5x", "1x", "1.5x", "2x"};
+                            static const float speed_mults[] = {0.5f, 1.0f, 1.5f, 2.0f};
+
+                            char cur_clip_lbl[64];
+                            std::snprintf(cur_clip_lbl, sizeof(cur_clip_lbl), "%s (%d-%d)",
+                                          clip.name.c_str(), clip.start_frame, clip.end_frame);
+                            ImGui::SetNextItemWidth(145.0f);
+                            if (ImGui::BeginCombo("Anim", cur_clip_lbl)) {
+                                for (int ci = 0; ci < static_cast<int>(up->anim.clips.size()); ++ci) {
+                                    const auto& c = up->anim.clips[static_cast<size_t>(ci)];
+                                    char item_lbl[64];
+                                    std::snprintf(item_lbl, sizeof(item_lbl), "%s (%d-%d)", c.name.c_str(), c.start_frame, c.end_frame);
+                                    if (ImGui::Selectable(item_lbl, ci == mv_clip_idx)) {
+                                        mv_clip_idx = ci;
+                                        mv_anim_frame = static_cast<float>(c.start_frame);
+                                    }
+                                }
+                                ImGui::EndCombo();
+                            }
+
+                            const auto& active_clip = up->anim.clips[static_cast<size_t>(mv_clip_idx)];
+                            const int clip_len = std::max(1, active_clip.frame_count());
+                            if (mv_anim_playing && clip_len > 1) {
+                                const float fps = (30.0f / static_cast<float>(std::max(1, active_clip.frame_divisor))) * speed_mults[mv_speed_idx];
+                                mv_anim_frame += dt * fps;
+                                if (mv_anim_frame > static_cast<float>(active_clip.end_frame) + 0.999f ||
+                                    mv_anim_frame < static_cast<float>(active_clip.start_frame)) {
+                                    mv_anim_frame = static_cast<float>(active_clip.start_frame);
+                                }
+                            } else {
+                                mv_anim_frame = std::clamp(mv_anim_frame,
+                                                           static_cast<float>(active_clip.start_frame),
+                                                           static_cast<float>(active_clip.end_frame));
+                            }
+
+                            ImGui::SameLine();
+                            if (ImGui::Button(mv_anim_playing ? "Pause" : "Play", ImVec2(52.0f, 0.0f))) {
+                                mv_anim_playing = !mv_anim_playing;
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::Button("<")) {
+                                mv_anim_playing = false;
+                                int fi = static_cast<int>(mv_anim_frame) - 1;
+                                if (fi < active_clip.start_frame) fi = active_clip.end_frame;
+                                mv_anim_frame = static_cast<float>(fi);
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::Button(">")) {
+                                mv_anim_playing = false;
+                                int fi = static_cast<int>(mv_anim_frame) + 1;
+                                if (fi > active_clip.end_frame) fi = active_clip.start_frame;
+                                mv_anim_frame = static_cast<float>(fi);
+                            }
+                            ImGui::SameLine();
+                            int frame_int = std::clamp(static_cast<int>(mv_anim_frame), active_clip.start_frame, active_clip.end_frame);
+                            ImGui::SetNextItemWidth(115.0f);
+                            if (ImGui::SliderInt("##mvframe", &frame_int, active_clip.start_frame, active_clip.end_frame, "Fr %d")) {
+                                mv_anim_playing = false;
+                                mv_anim_frame = static_cast<float>(frame_int);
+                            }
+                            ImGui::SameLine();
+                            ImGui::SetNextItemWidth(58.0f);
+                            ImGui::Combo("##mvspd", &mv_speed_idx, speed_labels, 4);
+
+                            render_frame = frame_int;
+                        } else {
+                            mv_last_model_idx = mv_selected_idx;
+                            ImGui::TextDisabled("No .nsbca skeletal animation for this model");
+                        }
+
                         ImGui::Text("%s  |  %zu triangles  |  %zu textures",
                                     up->model.model_name.c_str(),
                                     up->model.total_triangles(),
@@ -1011,7 +1133,8 @@ int main(int argc, char** argv) {
                         const int vw = std::max(128, static_cast<int>(avail.x));
                         const int vh = std::max(128, static_cast<int>(avail.y));
                         const GLuint preview_tex = model_renderer.render_preview(
-                            *up, vw, vh, mv_yaw, mv_pitch, mv_dist, mv_wireframe, mv_lighting, false);
+                            *up, vw, vh, mv_yaw, mv_pitch, mv_dist, mv_wireframe, mv_lighting, false,
+                            mv_team_subpals[mv_team_idx], render_frame);
                         if (preview_tex != 0) {
                             const ImVec2 vp_pos = ImGui::GetCursorScreenPos();
                             const ImVec2 vp_size(static_cast<float>(vw), static_cast<float>(vh));

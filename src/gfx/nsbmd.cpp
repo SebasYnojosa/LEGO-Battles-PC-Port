@@ -37,67 +37,6 @@ int32_t sign_extend_10(uint32_t v) {
     return (v & 0x200u) ? static_cast<int32_t>(v | 0xFFFFFC00u) : static_cast<int32_t>(v);
 }
 
-// Nintendo DS GX row-major 4x4 matrix (row-vector convention: v_out = v_in * M).
-// Verified against K_Dragon inverse bind matrices: inv_bind[i] * world[i] == I (< 0.006 error).
-struct RowMat4 {
-    float m[4][4] = {
-        {1, 0, 0, 0},
-        {0, 1, 0, 0},
-        {0, 0, 1, 0},
-        {0, 0, 0, 1}
-    };
-
-    static RowMat4 identity() { return RowMat4{}; }
-
-    static RowMat4 mul(const RowMat4& a, const RowMat4& b) {
-        RowMat4 r{};
-        for (int row = 0; row < 4; ++row) {
-            for (int col = 0; col < 4; ++col) {
-                r.m[row][col] =
-                    a.m[row][0] * b.m[0][col] +
-                    a.m[row][1] * b.m[1][col] +
-                    a.m[row][2] * b.m[2][col] +
-                    a.m[row][3] * b.m[3][col];
-            }
-        }
-        return r;
-    }
-
-    static RowMat4 scale(float sx, float sy, float sz) {
-        RowMat4 r{};
-        r.m[0][0] = sx;
-        r.m[1][1] = sy;
-        r.m[2][2] = sz;
-        return r;
-    }
-
-    static RowMat4 translate(float tx, float ty, float tz) {
-        RowMat4 r{};
-        r.m[3][0] = tx;
-        r.m[3][1] = ty;
-        r.m[3][2] = tz;
-        return r;
-    }
-
-    void transform_point(float ix, float iy, float iz, float& ox, float& oy, float& oz) const {
-        ox = ix * m[0][0] + iy * m[1][0] + iz * m[2][0] + m[3][0];
-        oy = ix * m[0][1] + iy * m[1][1] + iz * m[2][1] + m[3][1];
-        oz = ix * m[0][2] + iy * m[1][2] + iz * m[2][2] + m[3][2];
-    }
-
-    void transform_normal(float ix, float iy, float iz, float& ox, float& oy, float& oz) const {
-        ox = ix * m[0][0] + iy * m[1][0] + iz * m[2][0];
-        oy = ix * m[0][1] + iy * m[1][1] + iz * m[2][1];
-        oz = ix * m[0][2] + iy * m[1][2] + iz * m[2][2];
-        const float len = std::sqrt(ox * ox + oy * oy + oz * oz);
-        if (len > 1e-6f) {
-            ox /= len;
-            oy /= len;
-            oz /= len;
-        }
-    }
-};
-
 struct DictEntry {
     std::string name;
     const uint8_t* data = nullptr;
@@ -230,15 +169,18 @@ struct PalRawInfo {
 };
 
 bool decode_tex0_rgba(const std::vector<uint8_t>& buf, size_t tex_data_base, size_t pal_data_base,
-                      const TexRawInfo& ti, const PalRawInfo& pi, std::vector<uint8_t>& out_rgba) {
+                      const TexRawInfo& ti, const PalRawInfo& pi,
+                      std::vector<uint8_t>& out_rgba, std::vector<uint8_t>& out_team_shade) {
     if (ti.width <= 0 || ti.height <= 0) return false;
     const size_t pixel_count = static_cast<size_t>(ti.width) * ti.height;
     out_rgba.assign(pixel_count * 4, 255);
+    out_team_shade.assign(pixel_count, 0);
 
     const size_t tstart = tex_data_base + ti.offset;
     const size_t pstart = pal_data_base + pi.offset;
 
-    auto read_pal = [&](uint32_t idx, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t& a) {
+    auto read_pal = [&](uint32_t idx, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t& a, uint8_t& shade) {
+        shade = 0;
         if (idx == 0 && ti.col0_trans) {
             r = g = b = a = 0;
             return;
@@ -248,7 +190,11 @@ bool decode_tex0_rgba(const std::vector<uint8_t>& buf, size_t tex_data_base, siz
             r = 255; g = 0; b = 255; a = 255;
             return;
         }
-        const uint16_t c = read_u16(buf.data() + po);
+        const uint16_t c = read_u16(buf.data() + po) & 0x7FFFu;
+        // All 3D unit models store Blue team shades (KingFaction.NCLR subpal 2 [12..14]) as 0x7228 / 0x6920 / 0x5880
+        if (c == 0x7228u) shade = 1;
+        else if (c == 0x6920u) shade = 2;
+        else if (c == 0x5880u) shade = 3;
         r = static_cast<uint8_t>(((c >> 0) & 31u) * 255u / 31u);
         g = static_cast<uint8_t>(((c >> 5) & 31u) * 255u / 31u);
         b = static_cast<uint8_t>(((c >> 10) & 31u) * 255u / 31u);
@@ -261,14 +207,14 @@ bool decode_tex0_rgba(const std::vector<uint8_t>& buf, size_t tex_data_base, siz
             if (bi >= buf.size()) break;
             const uint8_t byte = buf[bi];
             const uint8_t idx = (i & 1) ? (byte >> 4) : (byte & 0x0Fu);
-            read_pal(idx, out_rgba[i * 4 + 0], out_rgba[i * 4 + 1], out_rgba[i * 4 + 2], out_rgba[i * 4 + 3]);
+            read_pal(idx, out_rgba[i * 4 + 0], out_rgba[i * 4 + 1], out_rgba[i * 4 + 2], out_rgba[i * 4 + 3], out_team_shade[i]);
         }
         return true;
     } else if (ti.format == 4) {
         for (size_t i = 0; i < pixel_count; ++i) {
             const size_t bi = tstart + i;
             if (bi >= buf.size()) break;
-            read_pal(buf[bi], out_rgba[i * 4 + 0], out_rgba[i * 4 + 1], out_rgba[i * 4 + 2], out_rgba[i * 4 + 3]);
+            read_pal(buf[bi], out_rgba[i * 4 + 0], out_rgba[i * 4 + 1], out_rgba[i * 4 + 2], out_rgba[i * 4 + 3], out_team_shade[i]);
         }
         return true;
     } else if (ti.format == 2) {
@@ -276,7 +222,7 @@ bool decode_tex0_rgba(const std::vector<uint8_t>& buf, size_t tex_data_base, siz
             const size_t bi = tstart + (i >> 2);
             if (bi >= buf.size()) break;
             const uint8_t idx = (buf[bi] >> ((i & 3) * 2)) & 3u;
-            read_pal(idx, out_rgba[i * 4 + 0], out_rgba[i * 4 + 1], out_rgba[i * 4 + 2], out_rgba[i * 4 + 3]);
+            read_pal(idx, out_rgba[i * 4 + 0], out_rgba[i * 4 + 1], out_rgba[i * 4 + 2], out_rgba[i * 4 + 3], out_team_shade[i]);
         }
         return true;
     }
@@ -471,7 +417,7 @@ bool load_nsbmd_from_rom(const NdsRom& rom, const std::string& nitro_path, Nsbmd
             nt.height = tit->second.height;
             nt.repeat_s = m.repeat_s;
             nt.repeat_t = m.repeat_t;
-            if (decode_tex0_rgba(data, tex_data_base, pal_data_base, tit->second, pit->second, nt.rgba)) {
+            if (decode_tex0_rgba(data, tex_data_base, pal_data_base, tit->second, pit->second, nt.rgba, nt.team_shade)) {
                 m.out_tex_idx = static_cast<int>(out.textures.size());
                 // Use decoded texture dimensions as authoritative UV denominator
                 if (m.tex_w <= 0) m.tex_w = nt.width;
@@ -487,44 +433,101 @@ bool load_nsbmd_from_rom(const NdsRom& rom, const std::string& nitro_path, Nsbmd
         out.meshes[i].texture_index = mats[i].out_tex_idx;
     }
 
-    // 6. Parse SHP0 display list slices
+    // 6. Parse SHP0 display list slices and populate NsbmdRig for reusable real-time pose evaluation
     const size_t sbase = moff + shp_rel;
     std::vector<DictEntry> shp_dict;
     parse_dict(data, sbase, shp_dict);
-    struct ShpInfo {
-        size_t dl_off = 0;
-        size_t dl_size = 0;
-    };
-    std::vector<ShpInfo> shps(shp_dict.size());
+
+    out.rig.sbc_begin = moff + sbc_rel;
+    out.rig.sbc_end = moff + mat_rel;
+    out.rig.pos_scale = pos_scale;
+    out.rig.inv_pos_scale = inv_pos_scale;
+    out.rig.node_local_base = std::move(node_local);
+    out.rig.inv_bind = std::move(inv_bind);
+    out.rig.shapes.resize(shp_dict.size());
     for (size_t i = 0; i < shp_dict.size(); ++i) {
         const size_t so = sbase + read_u32(shp_dict[i].data);
         if (so + 16 <= data.size()) {
-            shps[i].dl_off = so + read_u32(data.data() + so + 8);
-            shps[i].dl_size = read_u32(data.data() + so + 12);
+            out.rig.shapes[i].dl_off = so + read_u32(data.data() + so + 8);
+            out.rig.shapes[i].dl_size = read_u32(data.data() + so + 12);
         }
     }
+    out.rig.mat_uvs.resize(mats.size());
+    for (size_t i = 0; i < mats.size(); ++i) {
+        out.rig.mat_uvs[i].name = mats[i].name;
+        out.rig.mat_uvs[i].texture_index = mats[i].out_tex_idx;
+        out.rig.mat_uvs[i].inv_tw = (mats[i].tex_w > 0) ? (1.0f / static_cast<float>(mats[i].tex_w)) : 1.0f;
+        out.rig.mat_uvs[i].inv_th = (mats[i].tex_h > 0) ? (1.0f / static_cast<float>(mats[i].tex_h)) : 1.0f;
+    }
+    out.rig.raw_bmd0 = std::move(data);
 
-    // 7. Execute SBC bytecode in row-major order and emit triangles
+    // 7. Evaluate rest pose
+    evaluate_nsbmd_pose(out, out.rig.node_local_base, out.meshes);
+
+    // 8. Compute 3D bounding box & radius
+    float minv[3] = {std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
+    float maxv[3] = {-std::numeric_limits<float>::max(), -std::numeric_limits<float>::max(), -std::numeric_limits<float>::max()};
+    bool has_v = false;
+    for (const auto& m : out.meshes) {
+        for (const auto& v : m.triangles) {
+            has_v = true;
+            minv[0] = std::min(minv[0], v.x); maxv[0] = std::max(maxv[0], v.x);
+            minv[1] = std::min(minv[1], v.y); maxv[1] = std::max(maxv[1], v.y);
+            minv[2] = std::min(minv[2], v.z); maxv[2] = std::max(maxv[2], v.z);
+        }
+    }
+    if (has_v) {
+        for (int i = 0; i < 3; ++i) {
+            out.bbox_min[i] = minv[i];
+            out.bbox_max[i] = maxv[i];
+            out.center[i] = (minv[i] + maxv[i]) * 0.5f;
+        }
+        const float dx = maxv[0] - minv[0];
+        const float dy = maxv[1] - minv[1];
+        const float dz = maxv[2] - minv[2];
+        out.radius = std::max(0.1f, 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz));
+    }
+
+    return out.total_triangles() > 0;
+}
+
+bool evaluate_nsbmd_pose(const NsbmdModel& model,
+                         const std::vector<RowMat4>& node_locals,
+                         std::vector<NsbmdMesh>& out_meshes) {
+    const auto& rig = model.rig;
+    const auto& data = rig.raw_bmd0;
+    if (data.empty() || rig.sbc_begin >= rig.sbc_end || rig.sbc_end > data.size()) return false;
+
+    out_meshes.resize(rig.mat_uvs.size());
+    for (size_t i = 0; i < rig.mat_uvs.size(); ++i) {
+        out_meshes[i].material_name = rig.mat_uvs[i].name;
+        out_meshes[i].texture_index = rig.mat_uvs[i].texture_index;
+        out_meshes[i].triangles.clear();
+    }
+
     RowMat4 mtx_stack[32];
     for (auto& m : mtx_stack) m = RowMat4::identity();
     RowMat4 cur_mtx = RowMat4::identity();
     int cur_mat = 0;
 
+    std::vector<NsbmdVertex> prim_verts;
+    prim_verts.reserve(64);
+
     auto draw_shape = [&](size_t shp_id) {
-        if (shp_id >= shps.size() || cur_mat < 0 || cur_mat >= static_cast<int>(out.meshes.size())) return;
-        const auto& sh = shps[shp_id];
+        if (shp_id >= rig.shapes.size() || cur_mat < 0 || cur_mat >= static_cast<int>(out_meshes.size())) return;
+        const auto& sh = rig.shapes[shp_id];
         if (sh.dl_off + sh.dl_size > data.size()) return;
 
-        auto& tris = out.meshes[cur_mat].triangles;
-        const float inv_tw = (mats[cur_mat].tex_w > 0) ? (1.0f / static_cast<float>(mats[cur_mat].tex_w)) : 1.0f;
-        const float inv_th = (mats[cur_mat].tex_h > 0) ? (1.0f / static_cast<float>(mats[cur_mat].tex_h)) : 1.0f;
+        auto& tris = out_meshes[static_cast<size_t>(cur_mat)].triangles;
+        const float inv_tw = rig.mat_uvs[static_cast<size_t>(cur_mat)].inv_tw;
+        const float inv_th = rig.mat_uvs[static_cast<size_t>(cur_mat)].inv_th;
 
         RowMat4 dl_mtx = cur_mtx;
         float vx = 0, vy = 0, vz = 0;
         float nx = 0, ny = 1, nz = 0;
         float u = 0, v = 0;
         int prim_type = -1;
-        std::vector<NsbmdVertex> prim_verts;
+        prim_verts.clear();
 
         auto emit_vertex = [&]() {
             NsbmdVertex vert;
@@ -677,8 +680,8 @@ bool load_nsbmd_from_rom(const NdsRom& rom, const std::string& nitro_path, Nsbmd
         flush_prim();
     };
 
-    size_t sp = moff + sbc_rel;
-    const size_t send = moff + mat_rel;
+    size_t sp = rig.sbc_begin;
+    const size_t send = rig.sbc_end;
     while (sp < send) {
         const uint8_t op = data[sp];
         const uint8_t cmd = op & 0x1Fu;
@@ -717,8 +720,8 @@ bool load_nsbmd_from_rom(const NdsRom& rom, const std::string& nitro_path, Nsbmd
                 adv = 6;
             }
             if (src_idx >= 0) cur_mtx = mtx_stack[src_idx];
-            if (node_id < node_local.size()) {
-                cur_mtx = RowMat4::mul(node_local[node_id], cur_mtx);
+            if (node_id < node_locals.size()) {
+                cur_mtx = RowMat4::mul(node_locals[node_id], cur_mtx);
             }
             if (dest_idx >= 0) mtx_stack[dest_idx] = cur_mtx;
             sp += adv;
@@ -732,8 +735,8 @@ bool load_nsbmd_from_rom(const NdsRom& rom, const std::string& nitro_path, Nsbmd
                 const uint8_t inv_idx = data[sp + 3 + k * 3 + 1];
                 const float w = static_cast<float>(data[sp + 3 + k * 3 + 2]) / 256.0f;
                 RowMat4 term = mtx_stack[src_slot];
-                if (inv_idx < inv_bind.size()) {
-                    term = RowMat4::mul(inv_bind[inv_idx], term);
+                if (inv_idx < rig.inv_bind.size()) {
+                    term = RowMat4::mul(rig.inv_bind[inv_idx], term);
                 }
                 for (int r = 0; r < 4; ++r) {
                     for (int c = 0; c < 4; ++c) {
@@ -746,7 +749,7 @@ bool load_nsbmd_from_rom(const NdsRom& rom, const std::string& nitro_path, Nsbmd
             cur_mtx = blended;
             sp += 3 + static_cast<size_t>(cnt) * 3;
         } else if (cmd == 0x0B) { // SCALE: multiply current matrix by pos_scale / inv_pos_scale
-            const float sc = (fl == 1) ? inv_pos_scale : pos_scale;
+            const float sc = (fl == 1) ? rig.inv_pos_scale : rig.pos_scale;
             cur_mtx = RowMat4::mul(RowMat4::scale(sc, sc, sc), cur_mtx);
             sp += 1;
         } else {
@@ -754,31 +757,7 @@ bool load_nsbmd_from_rom(const NdsRom& rom, const std::string& nitro_path, Nsbmd
         }
     }
 
-    // 8. Compute 3D bounding box & radius
-    float minv[3] = {std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
-    float maxv[3] = {-std::numeric_limits<float>::max(), -std::numeric_limits<float>::max(), -std::numeric_limits<float>::max()};
-    bool has_v = false;
-    for (const auto& m : out.meshes) {
-        for (const auto& v : m.triangles) {
-            has_v = true;
-            minv[0] = std::min(minv[0], v.x); maxv[0] = std::max(maxv[0], v.x);
-            minv[1] = std::min(minv[1], v.y); maxv[1] = std::max(maxv[1], v.y);
-            minv[2] = std::min(minv[2], v.z); maxv[2] = std::max(maxv[2], v.z);
-        }
-    }
-    if (has_v) {
-        for (int i = 0; i < 3; ++i) {
-            out.bbox_min[i] = minv[i];
-            out.bbox_max[i] = maxv[i];
-            out.center[i] = (minv[i] + maxv[i]) * 0.5f;
-        }
-        const float dx = maxv[0] - minv[0];
-        const float dy = maxv[1] - minv[1];
-        const float dz = maxv[2] - minv[2];
-        out.radius = std::max(0.1f, 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz));
-    }
-
-    return out.total_triangles() > 0;
+    return true;
 }
 
 } // namespace lb

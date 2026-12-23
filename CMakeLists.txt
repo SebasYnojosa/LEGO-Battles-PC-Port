@@ -55,6 +55,7 @@ add_executable(lego_battles_pc
     src/data/game_data.cpp
     src/gfx/model_renderer.cpp
     src/gfx/nitro_gfx.cpp
+    src/gfx/nsbca.cpp
     src/gfx/nsbmd.cpp
     src/gfx/sprite_bank.cpp
     src/map/map_loader.cpp

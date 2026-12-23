@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace lb {
 
@@ -83,7 +84,7 @@ ModelRenderer3D::~ModelRenderer3D() {
     shutdown();
 }
 
-bool ModelRenderer3D::init(std::string* err) {
+bool ModelRenderer3D::init(const NdsRom& rom, std::string* err) {
     if (initialized_) return true;
 
     p_glGenFramebuffers = reinterpret_cast<PFNGLGENFRAMEBUFFERSPROC>(SDL_GL_GetProcAddress("glGenFramebuffers"));
@@ -105,6 +106,11 @@ bool ModelRenderer3D::init(std::string* err) {
         return false;
     }
 
+    std::vector<uint8_t> pal_raw;
+    if (rom.read_file("Sprites/KingFaction.NCLR", pal_raw) && parse_nclr(pal_raw, faction_pal_)) {
+        has_faction_pal_ = true;
+    }
+
     initialized_ = true;
     return true;
 }
@@ -115,15 +121,21 @@ void ModelRenderer3D::shutdown() {
     if (fbo_ != 0 && p_glDeleteFramebuffers) { p_glDeleteFramebuffers(1, &fbo_); fbo_ = 0; }
     fbo_w_ = fbo_h_ = 0;
 
+    if (icon_depth_rbo_ != 0 && p_glDeleteRenderbuffers) { p_glDeleteRenderbuffers(1, &icon_depth_rbo_); icon_depth_rbo_ = 0; }
+    if (icon_fbo_ != 0 && p_glDeleteFramebuffers) { p_glDeleteFramebuffers(1, &icon_fbo_); icon_fbo_ = 0; }
+    icon_fbo_size_ = 0;
+
     for (auto& kv : models_) {
-        for (GLuint t : kv.second.gl_textures) {
-            if (t != 0) glDeleteTextures(1, &t);
+        for (auto& tkv : kv.second.gl_textures_by_subpal) {
+            for (GLuint t : tkv.second) {
+                if (t != 0) glDeleteTextures(1, &t);
+            }
         }
     }
     models_.clear();
 
     for (auto& kv : map_icons_) {
-        if (kv.second != 0) glDeleteTextures(1, &kv.second);
+        if (kv.second.tex != 0) glDeleteTextures(1, &kv.second.tex);
     }
     map_icons_.clear();
     initialized_ = false;
@@ -160,7 +172,23 @@ bool ModelRenderer3D::ensure_fbo(int w, int h) {
     return ok;
 }
 
-const UploadedNsbmd* ModelRenderer3D::get_model(const NdsRom& rom, const std::string& nitro_path) {
+bool ModelRenderer3D::ensure_icon_fbo(int size) {
+    if (!initialized_ || size <= 0) return false;
+    if (icon_fbo_ != 0 && icon_fbo_size_ == size) return true;
+
+    if (icon_depth_rbo_ != 0) p_glDeleteRenderbuffers(1, &icon_depth_rbo_);
+    if (icon_fbo_ == 0) p_glGenFramebuffers(1, &icon_fbo_);
+
+    p_glGenRenderbuffers(1, &icon_depth_rbo_);
+    p_glBindRenderbuffer(kGL_RENDERBUFFER, icon_depth_rbo_);
+    p_glRenderbufferStorage(kGL_RENDERBUFFER, kGL_DEPTH_COMPONENT24, size, size);
+    p_glBindRenderbuffer(kGL_RENDERBUFFER, 0);
+
+    icon_fbo_size_ = size;
+    return true;
+}
+
+UploadedNsbmd* ModelRenderer3D::get_model(const NdsRom& rom, const std::string& nitro_path) {
     auto it = models_.find(nitro_path);
     if (it != models_.end()) {
         return (it->second.model.total_triangles() > 0) ? &it->second : nullptr;
@@ -172,9 +200,81 @@ const UploadedNsbmd* ModelRenderer3D::get_model(const NdsRom& rom, const std::st
         return nullptr;
     }
 
-    up.gl_textures.resize(up.model.textures.size(), 0);
-    for (size_t i = 0; i < up.model.textures.size(); ++i) {
-        const auto& t = up.model.textures[i];
+    // Auto-load companion .nsbca skeletal animation if present
+    if (nitro_path.size() > 6) {
+        std::string anim_path = nitro_path.substr(0, nitro_path.size() - 6) + ".nsbca";
+        if (load_nsbca_from_rom(rom, anim_path, up.anim)) {
+            up.has_anim = true;
+
+            // Compute a stable bounding sphere across the animated pose (many models like W_Giant,
+            // L_Golem, K_Ballista, C_Hotrod, and W_TransportShip apply root scale/re-centering in NSBCA)
+            float minv[3] = {std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
+            float maxv[3] = {-std::numeric_limits<float>::max(), -std::numeric_limits<float>::max(), -std::numeric_limits<float>::max()};
+            bool has_v = false;
+            const int nf = std::max(1, up.anim.num_frames);
+            const int step = std::max(1, nf / 16);
+            auto accum_frame = [&](int f) {
+                up.anim.evaluate_frame(f, up.model.rig.node_local_base, scratch_locals_);
+                if (!evaluate_nsbmd_pose(up.model, scratch_locals_, scratch_meshes_)) return;
+                for (const auto& mesh : scratch_meshes_) {
+                    for (const auto& v : mesh.triangles) {
+                        has_v = true;
+                        minv[0] = std::min(minv[0], v.x); maxv[0] = std::max(maxv[0], v.x);
+                        minv[1] = std::min(minv[1], v.y); maxv[1] = std::max(maxv[1], v.y);
+                        minv[2] = std::min(minv[2], v.z); maxv[2] = std::max(maxv[2], v.z);
+                    }
+                }
+            };
+            accum_frame(up.anim.idle_start);
+            accum_frame(up.anim.idle_end);
+            for (int f = 0; f < nf; f += step) accum_frame(f);
+            accum_frame(nf - 1);
+
+            if (has_v) {
+                for (int i = 0; i < 3; ++i) up.anim_center[i] = (minv[i] + maxv[i]) * 0.5f;
+                const float dx = maxv[0] - minv[0];
+                const float dy = maxv[1] - minv[1];
+                const float dz = maxv[2] - minv[2];
+                up.anim_radius = std::max(0.1f, 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz));
+            } else {
+                for (int i = 0; i < 3; ++i) up.anim_center[i] = up.model.center[i];
+                up.anim_radius = up.model.radius;
+            }
+        }
+    }
+
+    auto [ins, _] = models_.emplace(nitro_path, std::move(up));
+    return &ins->second;
+}
+
+const std::vector<GLuint>& ModelRenderer3D::get_or_upload_team_textures(UploadedNsbmd& m, int team_subpalette) {
+    team_subpalette = std::clamp(team_subpalette, 0, 15);
+    auto it = m.gl_textures_by_subpal.find(team_subpalette);
+    if (it != m.gl_textures_by_subpal.end()) return it->second;
+
+    const size_t pal_base = static_cast<size_t>(team_subpalette) * 16;
+    const bool can_recolor = has_faction_pal_ && (pal_base + 15 <= faction_pal_.colors.size());
+
+    std::vector<GLuint> tids(m.model.textures.size(), 0);
+    for (size_t i = 0; i < m.model.textures.size(); ++i) {
+        const auto& t = m.model.textures[i];
+        std::vector<uint8_t> rgba = t.rgba;
+        if (can_recolor && t.team_shade.size() * 4 == rgba.size()) {
+            const RGBA8 c1 = faction_pal_.colors[pal_base + 12];
+            const RGBA8 c2 = faction_pal_.colors[pal_base + 13];
+            const RGBA8 c3 = faction_pal_.colors[pal_base + 14];
+            for (size_t p = 0; p < t.team_shade.size(); ++p) {
+                const uint8_t sh = t.team_shade[p];
+                if (sh == 1) {
+                    rgba[p * 4 + 0] = c1.r; rgba[p * 4 + 1] = c1.g; rgba[p * 4 + 2] = c1.b;
+                } else if (sh == 2) {
+                    rgba[p * 4 + 0] = c2.r; rgba[p * 4 + 1] = c2.g; rgba[p * 4 + 2] = c2.b;
+                } else if (sh == 3) {
+                    rgba[p * 4 + 0] = c3.r; rgba[p * 4 + 1] = c3.g; rgba[p * 4 + 2] = c3.b;
+                }
+            }
+        }
+
         GLuint tid = 0;
         glGenTextures(1, &tid);
         glBindTexture(GL_TEXTURE_2D, tid);
@@ -183,19 +283,29 @@ const UploadedNsbmd* ModelRenderer3D::get_model(const NdsRom& rom, const std::st
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, t.repeat_s ? GL_REPEAT : GL_CLAMP);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, t.repeat_t ? GL_REPEAT : GL_CLAMP);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, t.width, t.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, t.rgba.data());
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, t.width, t.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
         glBindTexture(GL_TEXTURE_2D, 0);
-        up.gl_textures[i] = tid;
+        tids[i] = tid;
     }
 
-    auto [ins, _] = models_.emplace(nitro_path, std::move(up));
-    return &ins->second;
+    auto [ins, _] = m.gl_textures_by_subpal.emplace(team_subpalette, std::move(tids));
+    return ins->second;
 }
 
-void ModelRenderer3D::render_into_bound_fbo(const UploadedNsbmd& m, int w, int h,
+void ModelRenderer3D::render_into_bound_fbo(UploadedNsbmd& m, int w, int h,
                                             float yaw_deg, float pitch_deg, float dist_mult,
-                                            bool wireframe, bool lighting, bool transparent_bg) {
+                                            bool wireframe, bool lighting, bool transparent_bg,
+                                            int team_subpalette, int anim_frame) {
     if (p_glUseProgram) p_glUseProgram(0); // Ensure fixed-function pipeline is active (not ImGui's shader)
+    const auto& gl_textures = get_or_upload_team_textures(m, team_subpalette);
+
+    const std::vector<NsbmdMesh>* meshes_to_draw = &m.model.meshes;
+    if (anim_frame >= 0 && m.has_anim) {
+        m.anim.evaluate_frame(anim_frame, m.model.rig.node_local_base, scratch_locals_);
+        if (evaluate_nsbmd_pose(m.model, scratch_locals_, scratch_meshes_)) {
+            meshes_to_draw = &scratch_meshes_;
+        }
+    }
 
     glPushAttrib(GL_ALL_ATTRIB_BITS);
     glViewport(0, 0, w, h);
@@ -215,10 +325,13 @@ void ModelRenderer3D::render_into_bound_fbo(const UploadedNsbmd& m, int w, int h
     glAlphaFunc(GL_GREATER, 0.1f);
     glPolygonMode(GL_FRONT_AND_BACK, wireframe ? GL_LINE : GL_FILL);
 
+    const bool use_anim_bounds = (anim_frame >= 0 && m.has_anim);
+    const float* ctr = use_anim_bounds ? m.anim_center : m.model.center;
+    const float rad = std::max(0.2f, use_anim_bounds ? m.anim_radius : m.model.radius);
+
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
     const float aspect = static_cast<float>(w) / static_cast<float>(std::max(1, h));
-    const float rad = std::max(0.2f, m.model.radius);
     load_perspective(38.0f, aspect, rad * 0.05f, rad * 50.0f);
 
     glMatrixMode(GL_MODELVIEW);
@@ -226,10 +339,10 @@ void ModelRenderer3D::render_into_bound_fbo(const UploadedNsbmd& m, int w, int h
     const float yaw = yaw_deg * 3.14159265f / 180.0f;
     const float pitch = std::clamp(pitch_deg, -85.0f, 85.0f) * 3.14159265f / 180.0f;
     const float dist = rad * std::clamp(dist_mult, 1.2f, 8.0f);
-    const float ex = m.model.center[0] + dist * std::cos(pitch) * std::sin(yaw);
-    const float ey = m.model.center[1] + dist * std::sin(pitch);
-    const float ez = m.model.center[2] + dist * std::cos(pitch) * std::cos(yaw);
-    load_lookat(ex, ey, ez, m.model.center[0], m.model.center[1], m.model.center[2], 0.0f, 1.0f, 0.0f);
+    const float ex = ctr[0] + dist * std::cos(pitch) * std::sin(yaw);
+    const float ey = ctr[1] + dist * std::sin(pitch);
+    const float ez = ctr[2] + dist * std::cos(pitch) * std::cos(yaw);
+    load_lookat(ex, ey, ez, ctr[0], ctr[1], ctr[2], 0.0f, 1.0f, 0.0f);
 
     if (lighting && !wireframe) {
         glEnable(GL_LIGHTING);
@@ -248,13 +361,13 @@ void ModelRenderer3D::render_into_bound_fbo(const UploadedNsbmd& m, int w, int h
     }
 
     glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-    for (const auto& mesh : m.model.meshes) {
+    for (const auto& mesh : *meshes_to_draw) {
         if (mesh.triangles.empty()) continue;
         if (!wireframe && mesh.texture_index >= 0 &&
-            mesh.texture_index < static_cast<int>(m.gl_textures.size()) &&
-            m.gl_textures[static_cast<size_t>(mesh.texture_index)] != 0) {
+            mesh.texture_index < static_cast<int>(gl_textures.size()) &&
+            gl_textures[static_cast<size_t>(mesh.texture_index)] != 0) {
             glEnable(GL_TEXTURE_2D);
-            glBindTexture(GL_TEXTURE_2D, m.gl_textures[static_cast<size_t>(mesh.texture_index)]);
+            glBindTexture(GL_TEXTURE_2D, gl_textures[static_cast<size_t>(mesh.texture_index)]);
         } else {
             glDisable(GL_TEXTURE_2D);
         }
@@ -276,57 +389,70 @@ void ModelRenderer3D::render_into_bound_fbo(const UploadedNsbmd& m, int w, int h
     glPopAttrib();
 }
 
-GLuint ModelRenderer3D::render_preview(const UploadedNsbmd& m, int w, int h,
+GLuint ModelRenderer3D::render_preview(UploadedNsbmd& m, int w, int h,
                                        float yaw_deg, float pitch_deg, float dist_mult,
-                                       bool wireframe, bool lighting, bool transparent_bg) {
+                                       bool wireframe, bool lighting, bool transparent_bg,
+                                       int team_subpalette, int anim_frame) {
     if (!ensure_fbo(w, h)) return 0;
     p_glBindFramebuffer(kGL_FRAMEBUFFER, fbo_);
-    render_into_bound_fbo(m, w, h, yaw_deg, pitch_deg, dist_mult, wireframe, lighting, transparent_bg);
+    render_into_bound_fbo(m, w, h, yaw_deg, pitch_deg, dist_mult, wireframe, lighting, transparent_bg, team_subpalette, anim_frame);
     p_glBindFramebuffer(kGL_FRAMEBUFFER, 0);
     return color_tex_;
 }
 
-GLuint ModelRenderer3D::get_map_icon_texture(const NdsRom& rom, const std::string& asset_base_path) {
-    auto it = map_icons_.find(asset_base_path);
-    if (it != map_icons_.end()) return it->second;
-
+GLuint ModelRenderer3D::get_map_icon_texture(const NdsRom& rom, const std::string& asset_base_path,
+                                             int team_subpalette, float anim_time_sec, bool animate) {
     if (!initialized_) return 0;
+    team_subpalette = std::clamp(team_subpalette, 0, 15);
+    const std::string key = asset_base_path + "#" + std::to_string(team_subpalette);
+
     const std::string path = asset_base_path + ".nsbmd";
-    const UploadedNsbmd* up = get_model(rom, path);
+    UploadedNsbmd* up = get_model(rom, path);
     if (!up) {
-        map_icons_[asset_base_path] = 0;
+        map_icons_[key] = CachedMapIcon{};
         return 0;
     }
 
-    // Bake a dedicated 128x128 transparent isometric icon texture once per 3D unit type
-    constexpr int kIconSize = 128;
-    GLuint icon_tex = 0;
-    glGenTextures(1, &icon_tex);
-    glBindTexture(GL_TEXTURE_2D, icon_tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kIconSize, kIconSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-    glBindTexture(GL_TEXTURE_2D, 0);
+    int target_frame = -1;
+    if (up->has_anim) {
+        if (animate && up->anim.has_animated_idle()) {
+            const int len = up->anim.idle_end - up->anim.idle_start + 1;
+            const float fps = 30.0f / static_cast<float>(std::max(1, up->anim.idle_divisor));
+            const int step = static_cast<int>(anim_time_sec * fps);
+            target_frame = up->anim.idle_start + (step % len);
+        } else {
+            target_frame = up->anim.idle_start;
+        }
+    }
 
-    GLuint tmp_fbo = 0, tmp_depth = 0;
-    p_glGenFramebuffers(1, &tmp_fbo);
-    p_glGenRenderbuffers(1, &tmp_depth);
-    p_glBindRenderbuffer(kGL_RENDERBUFFER, tmp_depth);
-    p_glRenderbufferStorage(kGL_RENDERBUFFER, kGL_DEPTH_COMPONENT24, kIconSize, kIconSize);
-    p_glBindFramebuffer(kGL_FRAMEBUFFER, tmp_fbo);
-    p_glFramebufferTexture2D(kGL_FRAMEBUFFER, kGL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, icon_tex, 0);
-    p_glFramebufferRenderbuffer(kGL_FRAMEBUFFER, kGL_DEPTH_ATTACHMENT, kGL_RENDERBUFFER, tmp_depth);
+    auto& entry = map_icons_[key];
+    if (entry.tex != 0 && entry.last_frame == target_frame) {
+        return entry.tex;
+    }
+
+    constexpr int kIconSize = 128;
+    if (!ensure_icon_fbo(kIconSize)) return entry.tex;
+
+    if (entry.tex == 0) {
+        glGenTextures(1, &entry.tex);
+        glBindTexture(GL_TEXTURE_2D, entry.tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kIconSize, kIconSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+
+    p_glBindFramebuffer(kGL_FRAMEBUFFER, icon_fbo_);
+    p_glFramebufferTexture2D(kGL_FRAMEBUFFER, kGL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, entry.tex, 0);
+    p_glFramebufferRenderbuffer(kGL_FRAMEBUFFER, kGL_DEPTH_ATTACHMENT, kGL_RENDERBUFFER, icon_depth_rbo_);
 
     if (p_glCheckFramebufferStatus(kGL_FRAMEBUFFER) == kGL_FRAMEBUFFER_COMPLETE) {
-        render_into_bound_fbo(*up, kIconSize, kIconSize, 35.0f, 34.0f, 2.85f, false, true, true);
+        render_into_bound_fbo(*up, kIconSize, kIconSize, 35.0f, 34.0f, 2.85f, false, true, true, team_subpalette, target_frame);
+        entry.last_frame = target_frame;
     }
 
     p_glBindFramebuffer(kGL_FRAMEBUFFER, 0);
-    p_glDeleteRenderbuffers(1, &tmp_depth);
-    p_glDeleteFramebuffers(1, &tmp_fbo);
-
-    map_icons_[asset_base_path] = icon_tex;
-    return icon_tex;
+    return entry.tex;
 }
 
 } // namespace lb
