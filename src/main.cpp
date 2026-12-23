@@ -655,19 +655,40 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Optional EVNT Pre-placed Collectibles / Items (viewport-culled)
+        // Optional EVNT Pre-placed Collectibles / Items (viewport-culled, real 16x16 *Items.NCBR sprites!)
         if (show_items) {
             const float r = std::max(4.5f, 4.5f * zoom);
             for (const auto& it : current_map.placed_items) {
                 const float cx = cam_x + (it.x + 0.5f) * cell_w;
                 const float cy = cam_y + (it.y + 0.5f) * cell_h;
-                if (cx + r < 300.0f || cx - r > win_w || cy + r < 0.0f || cy - r > win_h) continue;
-                const ImVec2 pts[4] = {
-                    ImVec2(cx, cy - r), ImVec2(cx + r, cy),
-                    ImVec2(cx, cy + r), ImVec2(cx - r, cy)
-                };
-                bg->AddConvexPolyFilled(pts, 4, IM_COL32(220, 90, 255, 225));
-                bg->AddPolyline(pts, 4, IM_COL32(20, 0, 30, 255), ImDrawFlags_Closed, 1.5f);
+                if (cx + 24.0f * zoom < 300.0f || cx - 24.0f * zoom > win_w ||
+                    cy + 24.0f * zoom < 0.0f || cy - 24.0f * zoom > win_h) continue;
+
+                bool drew_item = false;
+                if (show_2d_sprites) {
+                    lb::SpriteDrawSpec spec{};
+                    const float phase = anim_time + static_cast<float>((it.x * 11 + it.y * 5) & 15) * 0.09f;
+                    if (sprite_bank.resolve_collectible_slot_sprite(rom, current_map.tileset_name, it.collectible_id, phase, animate_sprites, spec)) {
+                        const float dw = static_cast<float>(spec.src_w) * zoom;
+                        const float dh = static_cast<float>(spec.src_h) * zoom;
+                        const float x0 = cx - dw * spec.anchor_x;
+                        const float y0 = cy - dh * spec.anchor_y;
+                        const ImVec2 uv0(static_cast<float>(spec.src_x) / static_cast<float>(spec.tex_w),
+                                         static_cast<float>(spec.src_y) / static_cast<float>(spec.tex_h));
+                        const ImVec2 uv1(static_cast<float>(spec.src_x + spec.src_w) / static_cast<float>(spec.tex_w),
+                                         static_cast<float>(spec.src_y + spec.src_h) / static_cast<float>(spec.tex_h));
+                        bg->AddImage(static_cast<ImTextureID>(spec.tex_id), ImVec2(x0, y0), ImVec2(x0 + dw, y0 + dh), uv0, uv1);
+                        drew_item = true;
+                    }
+                }
+                if (!drew_item) {
+                    const ImVec2 pts[4] = {
+                        ImVec2(cx, cy - r), ImVec2(cx + r, cy),
+                        ImVec2(cx, cy + r), ImVec2(cx - r, cy)
+                    };
+                    bg->AddConvexPolyFilled(pts, 4, IM_COL32(220, 90, 255, 225));
+                    bg->AddPolyline(pts, 4, IM_COL32(20, 0, 30, 255), ImDrawFlags_Closed, 1.5f);
+                }
             }
         }
 
@@ -874,9 +895,8 @@ int main(int argc, char** argv) {
             }
             for (const auto& it : current_map.placed_items) {
                 if (it.x == hover_x && it.y == hover_y) {
-                    const lb::EntityBlueprint* bp = game_data.find_collectible(it.collectible_id);
-                    ImGui::TextColored(ImVec4(0.90f, 0.55f, 1.0f, 1.0f), "Item #%u: %s (Grp %u)",
-                                       it.collectible_id, bp ? bp->internal_name.c_str() : "Collectible", it.group_id);
+                    ImGui::TextColored(ImVec4(0.90f, 0.55f, 1.0f, 1.0f), "Item Slot #%u: %s (Grp %u)",
+                                       it.collectible_id, lb::SpriteBank::collectible_slot_name(it.collectible_id), it.group_id);
                 }
             }
         } else {

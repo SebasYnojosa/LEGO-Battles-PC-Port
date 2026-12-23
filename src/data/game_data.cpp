@@ -117,6 +117,8 @@ bool parse_entities_ebp(const std::vector<uint8_t>& dec, const GameData& gd,
             bp.kind = EntityKind::Projectile;
         } else {
             bp.kind = EntityKind::Collectible;
+            bp.role_cat = rec[0x5C];
+            bp.collectible_sprite_idx = rec[0x6A];
             coll_indices.push_back(out.size());
         }
         out.push_back(std::move(bp));
@@ -185,6 +187,30 @@ const EntityBlueprint* GameData::find_collectible(uint8_t coll_idx) const {
 }
 
 const EntityBlueprint* GameData::find_by_theme_and_role(const std::string& tileset_name, uint8_t player_slot, uint8_t role_cat, uint8_t unit_idx) const {
+    // Player slot 2 on maps is the theme's Neutral/Prop faction from BP/Factions.fbp:
+    //   #114 CastleNeutral (Cairn, Stonehenge, RuinedCastle, RuinedTower, Church, Wolf)
+    //   #117 PirateNeutral (ShipwreckBeach, ShipwreckWater, Hermitage, Shark, Monkey, ...)
+    //   #120 MarsNeutral   (CrashedMothership, Meteorite, AncientMarsStructure, Robot, ...)
+    if (player_slot == 2) {
+        uint8_t neutral_fid = 114; // CastleNeutral
+        if (tileset_name.rfind("Pirate", 0) == 0) neutral_fid = 117;
+        else if (tileset_name.rfind("Mars", 0) == 0) neutral_fid = 120;
+
+        if (neutral_fid < factions.size()) {
+            const EntityBlueprint* nfallback = nullptr;
+            uint8_t nmatch = 0;
+            for (uint16_t bid : factions[neutral_fid].roster_bp_ids) {
+                const EntityBlueprint* bp = find_entity(bid);
+                if (!bp || bp->raw_type != 0 || bp->role_cat != role_cat) continue;
+                if (!nfallback) nfallback = bp;
+                if (nmatch == unit_idx) return bp;
+                nmatch++;
+                nfallback = bp;
+            }
+            if (nfallback) return nfallback;
+        }
+    }
+
     // Theme factions: Slot 0 = Good (King/Pirate/Earth), Slot 1+ = Rival (Wizard/Imperial/Alien)
     const char* prefix = (player_slot == 1) ? "W_" : "K_";
     if (tileset_name.rfind("Pirate", 0) == 0) {

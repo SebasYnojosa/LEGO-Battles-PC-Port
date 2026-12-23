@@ -33,6 +33,7 @@ struct EntityBlueprint {
     uint16_t projectile_id = 0xFFFF;
     uint16_t melee_damage = 0;
     uint8_t attack_range = 0;
+    uint8_t collectible_sprite_idx = 0; // Offset 0x6A for raw_type == 2 (0..9 into *Items.NCBR)
 };
 
 struct FactionBlueprint {

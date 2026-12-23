@@ -52,6 +52,14 @@ public:
                                int subpalette, int dir, float anim_time_sec, bool animate,
                                SpriteDrawSpec& out);
 
+    // Resolve the exact 16x16 sprite (from CastleItems/PiratesItems/MarsItems.NCBR) for an EVNT mission collectible slot (0..8).
+    bool resolve_collectible_slot_sprite(const NdsRom& rom, const std::string& tileset_name,
+                                         uint8_t item_slot, float anim_time_sec, bool animate,
+                                         SpriteDrawSpec& out);
+
+    // Human-readable name for an EVNT mission collectible slot (0..8)
+    static const char* collectible_slot_name(uint8_t item_slot);
+
     // All .NCBR files found in Sprites/ (for the Sprite Viewer window)
     const std::vector<std::string>& all_sprite_ncbrs() const { return sprite_ncbrs_; }
 

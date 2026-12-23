@@ -161,7 +161,13 @@ bool SpriteBank::resolve_entity_sprite(const NdsRom& rom, const EntityBlueprint&
 
     // Case 1: Building or Mounted sheet (*_bld_mtd -> 256x256)
     if (asset.size() >= 7 && asset.compare(asset.size() - 7, 7, "bld_mtd") == 0) {
-        const SpriteTexture* tex = get_ncbr_texture(rom, asset + ".NCBR", subpalette);
+        // Neutral prop sheets (d_bld_mtd, l_bld_mtd, s_bld_mtd) use custom rects and Green foliage subpal 4
+        const bool is_castle_neutral = (asset == "Sprites/d_bld_mtd");
+        const bool is_pirate_neutral = (asset == "Sprites/l_bld_mtd");
+        const bool is_mars_neutral = (asset == "Sprites/s_bld_mtd");
+        const int use_subpal = (is_castle_neutral || is_pirate_neutral || is_mars_neutral) ? 4 : subpalette;
+
+        const SpriteTexture* tex = get_ncbr_texture(rom, asset + ".NCBR", use_subpal);
         if (!tex) return false;
         out.tex_id = tex->gl_id;
         out.tex_w = tex->width;
@@ -183,21 +189,50 @@ bool SpriteBank::resolve_entity_sprite(const NdsRom& rom, const EntityBlueprint&
             return true;
         }
 
-        // Standard 10-building atlas layout shared across all 11 faction *_bld_mtd.NCBR sheets
         struct Rect { int x, y, w, h; };
         Rect r{0, 0, 56, 56};
-        switch (bp.role_cat) {
-            case 7:  r = {  0,  0, 56, 56}; break; // Main Base / Castle
-            case 8:  r = {208, 56, 48, 40}; break; // Lumber Mill
-            case 9:  r = {144,  0, 48, 40}; break; // Mine
-            case 10: r = { 96,  0, 48, 40}; break; // Farm
-            case 11: r = {200,  0, 56, 44}; break; // Barracks
-            case 12: r = { 64, 56, 56, 40}; break; // Special Factory / Stables
-            case 13: r = { 56,  0, 40, 56}; break; // Tower I
-            case 14: r = {120, 40, 40, 56}; break; // Tower II
-            case 15: r = {160, 40, 40, 56}; break; // Tower III
-            case 16: r = {  0, 56, 56, 40}; break; // Shipyard
-            default: return false;
+        if (is_castle_neutral) {
+            switch (bp.role_cat) {
+                case 7:  r = {128, 48, 80, 72}; break; // RuinedCastle
+                case 8:  r = {168,  0, 48, 40}; break; // RuinedTower
+                case 10: r = {128,  0, 32, 32}; break; // Cairn (Stone Pile)
+                case 11: r = { 64, 80, 48, 48}; break; // Stonehenge
+                case 12: r = { 64,  0, 48, 72}; break; // Church
+                default: return false;
+            }
+        } else if (is_pirate_neutral) {
+            switch (bp.role_cat) {
+                case 7:  r = {184,  0, 48, 48}; break; // Hermitage
+                case 8:  r = { 48, 64, 48, 40}; break; // AbandonnedImperialOutpost
+                case 10: r = {  0,  0, 96, 64}; break; // ShipwreckBeach
+                case 11: r = { 96, 64, 56, 40}; break; // ForgottenIslanderTemple
+                case 16: r = {184, 64, 48, 56}; break; // ShipwreckWater
+                default: return false;
+            }
+        } else if (is_mars_neutral) {
+            switch (bp.role_cat) {
+                case 7:  r = {  0, 80, 64, 40}; break; // AncientMarsStructure (Pyramids)
+                case 8:  r = { 64, 96, 64, 64}; break; // CrashedAlienTransport
+                case 10: r = {  0,  0, 80, 80}; break; // CrashedMothership
+                case 11: r = { 80, 56, 80, 40}; break; // Meteorite
+                case 12: r = {160, 64, 56, 40}; break; // CrashedEarthSupplyPod
+                default: return false;
+            }
+        } else {
+            // Standard 10-building atlas layout shared across the 6 playable faction *_bld_mtd.NCBR sheets
+            switch (bp.role_cat) {
+                case 7:  r = {  0,  0, 56, 56}; break; // Main Base / Castle
+                case 8:  r = {208, 56, 48, 40}; break; // Lumber Mill
+                case 9:  r = {144,  0, 48, 40}; break; // Mine
+                case 10: r = { 96,  0, 48, 40}; break; // Farm
+                case 11: r = {200,  0, 56, 44}; break; // Barracks
+                case 12: r = { 64, 56, 56, 40}; break; // Special Factory / Stables
+                case 13: r = { 56,  0, 40, 56}; break; // Tower I
+                case 14: r = {120, 40, 40, 56}; break; // Tower II
+                case 15: r = {160, 40, 40, 56}; break; // Tower III
+                case 16: r = {  0, 56, 56, 40}; break; // Shipyard
+                default: return false;
+            }
         }
         out.src_x = r.x;
         out.src_y = r.y;
@@ -261,6 +296,88 @@ bool SpriteBank::resolve_entity_sprite(const NdsRom& rom, const EntityBlueprint&
     }
 
     return false;
+}
+
+const char* SpriteBank::collectible_slot_name(uint8_t item_slot) {
+    switch (item_slot) {
+        case 0: return "Quest Item #1";
+        case 1: return "Quest Item #2";
+        case 2: return "Quest Item #3";
+        case 3: return "Quest Item #4";
+        case 4: return "Quest Item #5";
+        case 5: return "Red Brick";
+        case 6: return "Minikit (Treasure Chest)";
+        case 7: return "Blue Stud";
+        case 8: return "Gold Brick (Free Play)";
+        default: return "Collectible";
+    }
+}
+
+bool SpriteBank::resolve_collectible_slot_sprite(const NdsRom& rom, const std::string& tileset_name,
+                                                 uint8_t item_slot, float anim_time_sec, bool animate,
+                                                 SpriteDrawSpec& out) {
+    const char* sheet = "Sprites/CastleItems.NCBR";
+    if (tileset_name.rfind("Pirate", 0) == 0) {
+        sheet = "Sprites/PiratesItems.NCBR";
+    } else if (tileset_name.rfind("Mars", 0) == 0) {
+        sheet = "Sprites/MarsItems.NCBR";
+    }
+
+    // Verified against *Items.NCBR, Sprites/KingFaction.NCLR (subpalette 13 = Collectibles palette!),
+    // ARM9 FUN_020a45f0 -> FUN_020455b0, and item counts across all 122 maps:
+    //   0..3 (63 items)    : Mission quest items   -> static cells 1, 5, 2, 3 (subpal 2)
+    //   5    (18 items)    : Red Brick (1/act)     -> cells 11..14 (4-frame spinning Red LEGO Brick, subpal 13)
+    //   6    (91 items)    : Minikit (1/mission)   -> cells 15..19 (5-frame bouncing Treasure Chest, subpal 2)
+    //   7    (4,133 items) : Blue Stud (20+/map)   -> cells 20..31 (12-frame spinning Blue LEGO Stud, subpal 13)
+    //   8    (302 items)   : Gold Brick (10/MP map)-> cells 7..10  (4-frame spinning Gold LEGO Brick, subpal 2)
+    int subpal = 2;
+    int cell = 0;
+    switch (item_slot) {
+        case 0: cell = 1; break; // Scroll / Cargo Pod
+        case 1: cell = 5; break; // Map / Part B
+        case 2: cell = 2; break; // Sceptre / Map / Part A
+        case 3: cell = 3; break; // Bones / Sea Mine / Crystal
+        case 4: cell = 0; break; // Static Chest
+        case 5: { // Red Brick (18 total across all 18 campaign acts)
+            subpal = 13; // Collectibles palette: glowing red/orange LEGO Brick!
+            const int f = animate ? (static_cast<int>(anim_time_sec * 8.0f) & 3) : 0;
+            cell = 11 + f;
+            break;
+        }
+        case 6: { // Minikit (1 hidden bouncing Treasure Chest per campaign mission!)
+            subpal = 2; // Warm brown LEGO wood & gold lock
+            const int f = animate ? (static_cast<int>(anim_time_sec * 7.0f) % 5) : 0;
+            cell = 15 + f;
+            break;
+        }
+        case 7: { // Blue Stud (4,133 spinning shiny Blue LEGO Studs across maps!)
+            subpal = 13; // Collectibles palette: indices 1..5 are bright metallic blue!
+            const int f = animate ? (static_cast<int>(anim_time_sec * 12.0f) % 12) : 0;
+            cell = 20 + f;
+            break;
+        }
+        case 8: { // Gold Brick (10 per Free Play / MP map mp01..mp30!)
+            subpal = 2;
+            const int f = animate ? (static_cast<int>(anim_time_sec * 8.0f) & 3) : 0;
+            cell = 7 + f;
+            break;
+        }
+        default: cell = 0; break;
+    }
+
+    const SpriteTexture* tex = get_ncbr_texture(rom, sheet, subpal);
+    if (!tex) return false;
+
+    out.tex_id = tex->gl_id;
+    out.tex_w = tex->width;
+    out.tex_h = tex->height;
+    out.src_x = (cell % 4) * 16;
+    out.src_y = (cell / 4) * 16;
+    out.src_w = 16;
+    out.src_h = 16;
+    out.anchor_x = 0.5f;
+    out.anchor_y = 0.65f;
+    return true;
 }
 
 } // namespace lb
