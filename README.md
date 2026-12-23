@@ -1,0 +1,131 @@
+# LEGO Battles — Native PC Port (WIP)
+
+A decomp-guided native C++20 PC port of **LEGO Battles** (Nintendo DS, USA `C5SE`).
+
+All game assets (maps, tilesets, palettes, blueprints, sprites, 3D models, audio) are loaded **directly at runtime from your own `.nds` ROM** — no copyrighted ROM data or extracted assets are stored in this repository.
+
+---
+
+## Current Status & Roadmap
+
+- [x] **Milestone 1 — Core Loaders & Interactive Native Map Viewer**
+  - Direct `.nds` ROM / NitroFS reader (`src/core/nds_rom.*`)
+  - `PMOC` compression decoder (chunked Nintendo LZ11 + raw uncompressed chunks) (`src/core/pmoc.*`)
+  - Nitro `NCLR` (`RLCN`/`TTLP`) palette & `NCGR` (`RGCN`/`RAHC`) character graphics decoders (`src/gfx/nitro_gfx.*`)
+  - `Maps/*.map` (`MAPTERR` … `RRET` … `!MARK`/`!MINE`) and `.tbp` 3×2 metatile loader (`src/map/map_loader.*`)
+  - Native Windows SDL2 + OpenGL + Dear ImGui Map Viewer & Tile Inspector verified across **all 122 maps**
+- [ ] **Milestone 2 — ARM9 Reverse Engineering (Ghidra + RTTI)**
+  - [x] Automated ARM9 C++ RTTI scanner (`tools/scan_rtti.py`): recovered **512 classes**, **511 vtables**, and **3,828 virtual method slots**
+  - [ ] Import `arm9_decomp.bin` into Ghidra & auto-label all `Battles::*` classes and vtables
+  - [ ] Decode `BP/Entities.ebp`, `BP/Factions.fbp`, `Maps` `EVNT`/`!TRIG` sections, and core `Battles::Sim` logic
+- [ ] **Milestone 3 — Entities, Sprites, 3D Models & Audio**
+  - Render 2D cell animations (`NCER`/`NANR`), 3D units (`NSBMD`/`NSBCA`), localization (`LOC/*.lng`), and `SDAT` audio
+- [ ] **Milestone 4 — Playable Native RTS Simulation (`Battles::Sim`)**
+  - Pathfinding (`AstarPlotter`), unit commands, combat, economy, spells, and mission scripts
+
+---
+
+## How It Works
+
+1. **Direct ROM Loading**: At startup, `lego_battles_pc.exe` locates your `.nds` file, parses the Nintendo DS FNT/FAT tables in memory, and reads NitroFS files on demand without needing pre-extracted files on disk.
+2. **`PMOC` Decompression**: Nearly 2,200 assets (`.ncgr`, `.ncbr`, `.map`, `.tbp`, `.ebp`, `.fbp`, `.abp`) are wrapped in Hellbent Games' `PMOC` container: a header followed by 4 KB chunks compressed with standard Nintendo LZ11 (`0x11`), or stored raw when a chunk's signed 32-bit size is negative.
+3. **Map & Metatile Rendering**:
+   - Each `.map` (`MAPTERR`) defines a `48×48`, `64×64`, or `96×96` grid with 3 byte layers (terrain type, neighbor/passability flags, continent ID) plus a `u16` metatile grid and marker/mine lists (`!MARK`, `!MINE`).
+   - Every map cell renders a **3×2 grid of 8×8 NDS BG tiles (`24×16` pixels)** with H/V flip flags.
+   - Metatile IDs `< 440` look up into the theme's base table (`BP/KingTiles.tbp`, `BP/PirateTiles.tbp`, or `BP/MarsTiles.tbp`); IDs `>= 440` look up into the map's per-level detail table (`BP/DetailTiles_<map>.tbp`).
+
+---
+
+## Project Structure
+
+```text
+lego-battles/
+├── CMakeLists.txt           # C++20 build (auto-fetches SDL2 + Dear ImGui)
+├── src/
+│   ├── core/
+│   │   ├── nds_rom.hpp/.cpp # NDS header & NitroFS reader
+│   │   └── pmoc.hpp/.cpp    # PMOC & Nintendo LZ11 decompressor
+│   ├── gfx/
+│   │   └── nitro_gfx.hpp/.cpp # NCLR palette & NCGR tile decoders
+│   ├── map/
+│   │   └── map_loader.hpp/.cpp # MAPTERR, .tbp metatiles, !MARK/!MINE loader & renderer
+│   └── main.cpp             # SDL2 + OpenGL + Dear ImGui application
+└── tools/
+    ├── build.ps1            # Windows MSVC + CMake + Ninja build helper
+    ├── unpack_nds.ps1       # Extracts NitroFS, ARM9/ARM7, and overlays for RE
+    └── scan_rtti.py         # Scans decompressed ARM9 for C++ RTTI & vtables
+```
+
+---
+
+## Prerequisites (Windows)
+
+- **Visual Studio 2022 Build Tools** (`Desktop development with C++` / `VCTools` workload)
+- **CMake** (3.25+)
+- **Ninja**
+- **Git** (used by CMake `FetchContent` to download SDL2 and Dear ImGui automatically)
+- *(For reverse engineering)* **Python 3.12+**, **OpenJDK 21**, and **Ghidra**
+
+Quick install with `winget`:
+```powershell
+winget install -e --id Git.Git
+winget install -e --id Kitware.CMake
+winget install -e --id Ninja-build.Ninja
+winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+---
+
+## Building & Running
+
+Place your legally dumped **LEGO Battles** ROM in the repository root (it is ignored by `.gitignore`).
+
+### First-Time Configure & Build
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build.ps1
+```
+
+### Fast Incremental Rebuild (after editing `.cpp`/`.hpp` files)
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build.ps1 -BuildOnly
+```
+
+### Debug Build
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build.ps1 -BuildType Debug
+```
+
+### Run the App
+```powershell
+.\build\lego_battles_pc.exe
+```
+You can also pass a custom ROM path, or run the headless 122-map verification test:
+```powershell
+.\build\lego_battles_pc.exe "path\to\rom.nds"
+.\build\lego_battles_pc.exe --verify-all
+```
+
+### Viewer Controls
+- **Sidebar**: Filter and select any of the 122 maps, toggle Tile Grid (`24×16`), Layer 0 Terrain / Layer 2 Continent overlays, `!MARK` / `!MINE` pins, and the Tileset Atlas window.
+- **Pan**: Drag with any mouse button, or use **WASD / Arrow keys**.
+- **Zoom**: **Mouse wheel** (zooms toward cursor) or the sidebar Zoom slider / `Fit Map` / `1:1 Pixels`.
+- **Fullscreen**: **`F11`** or **`Alt+Enter`** (`Esc` exits fullscreen, or closes the app when windowed).
+- **Inspect Tile**: Hover over any map cell to inspect its coordinates, metatile ID, layer values, and underlying 8×8 tile IDs.
+
+---
+
+## Reverse-Engineering Helper Scripts
+
+```powershell
+# Unpack ROM binaries, overlays, and NitroFS into extracted/ (git-ignored)
+powershell -ExecutionPolicy Bypass -File tools\unpack_nds.ps1
+
+# Scan decompressed ARM9 for C++ RTTI typeinfo, inheritance, and vtables
+python tools\scan_rtti.py
+```
+
+---
+
+## Disclaimer
+
+This is an independent, clean-room reverse-engineering and preservation project. It is not affiliated with or endorsed by The LEGO Group, Warner Bros. Interactive Entertainment, Hellbent Games, or Nintendo. You must supply your own legally obtained copy of the game ROM.
