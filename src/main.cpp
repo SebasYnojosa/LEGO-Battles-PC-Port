@@ -264,11 +264,11 @@ int main(int argc, char** argv) {
     SDL_GLContext gl_ctx = SDL_GL_CreateContext(window);
     SDL_GL_MakeCurrent(window, gl_ctx);
 
-    // Sync modes: 0 = DWM Flush (best for Windows windowed OpenGL), 1 = Driver VSync, 2 = Uncapped
+    // Sync modes: 0 = Driver VSync (default; optimal with Windows 11 DXGI-layered OpenGL), 1 = DWM Sync, 2 = Uncapped
     int sync_mode = 0;
     auto apply_sync_mode = [&](int mode) {
         sync_mode = mode;
-        if (mode == 1) {
+        if (mode == 0) {
             SDL_GL_SetSwapInterval(1);
         } else {
             SDL_GL_SetSwapInterval(0);
@@ -619,7 +619,7 @@ int main(int argc, char** argv) {
         ImGui::Text("ROM: %s (%s)", rom.title().c_str(), rom.game_code().c_str());
         ImGui::TextDisabled("%.0f FPS | CPU %.2fms | Swap %.2fms", io.Framerate, last_cpu_ms, last_swap_ms);
         ImGui::TextDisabled("GPU: %s", gl_renderer.c_str());
-        const char* sync_items[] = {"DWM Sync (Smooth)", "Driver VSync", "Uncapped"};
+        const char* sync_items[] = {"Driver VSync", "DWM Sync", "Uncapped"};
         ImGui::SetNextItemWidth(160.0f);
         if (ImGui::Combo("Sync", &sync_mode, sync_items, 3)) {
             apply_sync_mode(sync_mode);
@@ -832,7 +832,7 @@ int main(int argc, char** argv) {
 
         SDL_GL_SwapWindow(window);
 #ifdef _WIN32
-        if (sync_mode == 0) {
+        if (sync_mode == 1) {
             glFinish();
             DwmFlush();
         }
