@@ -51,7 +51,7 @@ struct SimEntity {
     // Facing & animation state (5-row 2D sprites: 0=N, 1=NE/NW, 2=E/W, 3=SE/SW, 4=S)
     int facing_dir = 4;
     bool facing_flip_x = false;
-    float yaw_deg = 32.0f;
+    float yaw_deg = 0.0f; // Model Y-rotation in degrees: 0=S, +90=E, 180=N, -90=W (matches ARM9 FUN_0203cfc4)
     bool is_moving = false;
     float anim_phase = 0.0f;
 

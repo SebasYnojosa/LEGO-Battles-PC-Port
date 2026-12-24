@@ -14,7 +14,20 @@ if (-not (Test-Path $vcvars)) {
     throw "vcvars64.bat not found at $vcvars"
 }
 
-if (-not $BuildOnly) {
+$needsConfigure = (-not $BuildOnly)
+if (Test-Path "build\CMakeCache.txt") {
+    $genLine = Select-String -Path "build\CMakeCache.txt" -Pattern "^CMAKE_GENERATOR:INTERNAL=" -ErrorAction SilentlyContinue
+    if ($genLine -and ($genLine.Line -ne "CMAKE_GENERATOR:INTERNAL=Ninja")) {
+        Write-Host "Resetting non-Ninja CMake cache ($($genLine.Line))..."
+        Remove-Item -Force "build\CMakeCache.txt" -ErrorAction SilentlyContinue
+        Remove-Item -Recurse -Force "build\CMakeFiles" -ErrorAction SilentlyContinue
+        $needsConfigure = $true
+    }
+} else {
+    $needsConfigure = $true
+}
+
+if ($needsConfigure) {
     Write-Host "Configuring CMake ($BuildType)..."
     cmd /c "`"$vcvars`" >nul && cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=$BuildType -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

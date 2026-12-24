@@ -428,7 +428,7 @@ int run_verify_all(const lb::NdsRom& rom) {
 } // namespace
 
 #ifndef LB_VERSION_STRING
-#define LB_VERSION_STRING "0.0.1.2"
+#define LB_VERSION_STRING "0.0.1.3"
 #endif
 
 int main(int argc, char** argv) {

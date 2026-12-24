@@ -359,18 +359,37 @@ void ModelRenderer3D::render_into_bound_fbo(UploadedNsbmd& m, int w, int h,
 
     if (ds_ortho_map_mode) {
         // Exact Nintendo DS map rendering (verified from ARM9 FUN_0203b3ac & FUN_0203cfc4):
-        // 1:1 orthographic pixel projection (1.0 world unit = 1.0 DS pixel), 45-degree pitch,
-        // and 1-pixel black silhouette outline reproducing DISP3DCNT hardware Edge Marking (0x20).
+        // Fixed 45-degree pitch orthographic camera looking from South (+Z) at 1:1 DS pixel scale,
+        // rotating the MODEL around Y (glRotatef(yaw_deg, 0, 1, 0)) so its +Z nose points strictly
+        // along the unit's movement direction (matching MTX_RotY33 -> MTX_RotX33) and world lighting
+        // stays consistent across all 8 facings.
         const float half = std::max(static_cast<float>(w) * 0.5f, rad + 4.0f);
         const float px_world = (half * 2.0f) / static_cast<float>(std::max(1, w));
         const float dist = half * 2.0f;
-        const float ex = ctr[0] + dist * std::cos(pitch) * std::sin(yaw);
+        const float ex = ctr[0];
         const float ey = ctr[1] + dist * std::sin(pitch);
-        const float ez = ctr[2] + dist * std::cos(pitch) * std::cos(yaw);
+        const float ez = ctr[2] + dist * std::cos(pitch);
 
         glMatrixMode(GL_MODELVIEW);
         glPushMatrix();
         load_lookat(ex, ey, ez, ctr[0], ctr[1], ctr[2], 0.0f, 1.0f, 0.0f);
+        // Set world-space light before rotating the model so light direction stays fixed like DS
+        if (lighting) {
+            glEnable(GL_LIGHTING);
+            glEnable(GL_LIGHT0);
+            glEnable(GL_COLOR_MATERIAL);
+            glEnable(GL_NORMALIZE);
+            glLightModeli(GL_LIGHT_MODEL_TWO_SIDE, GL_TRUE);
+            const float lpos[4] = {0.4f, 1.0f, 0.6f, 0.0f};
+            const float lamb[4] = {0.68f, 0.68f, 0.70f, 1.0f};
+            const float ldiff[4] = {0.58f, 0.58f, 0.56f, 1.0f};
+            glLightfv(GL_LIGHT0, GL_POSITION, lpos);
+            glLightfv(GL_LIGHT0, GL_AMBIENT, lamb);
+            glLightfv(GL_LIGHT0, GL_DIFFUSE, ldiff);
+        }
+        glTranslatef(ctr[0], ctr[1], ctr[2]);
+        glRotatef(yaw_deg, 0.0f, 1.0f, 0.0f);
+        glTranslatef(-ctr[0], -ctr[1], -ctr[2]);
 
         // Pass 1: 1-pixel black DS Edge Marking border (4 cardinal pixel offsets, zero readback!)
         glMatrixMode(GL_PROJECTION);
@@ -395,16 +414,6 @@ void ModelRenderer3D::render_into_bound_fbo(UploadedNsbmd& m, int w, int h,
         glDepthMask(GL_TRUE);
         if (lighting) {
             glEnable(GL_LIGHTING);
-            glEnable(GL_LIGHT0);
-            glEnable(GL_COLOR_MATERIAL);
-            glEnable(GL_NORMALIZE);
-            glLightModeli(GL_LIGHT_MODEL_TWO_SIDE, GL_TRUE);
-            const float lpos[4] = {0.4f, 1.0f, 0.6f, 0.0f};
-            const float lamb[4] = {0.68f, 0.68f, 0.70f, 1.0f};
-            const float ldiff[4] = {0.58f, 0.58f, 0.56f, 1.0f};
-            glLightfv(GL_LIGHT0, GL_POSITION, lpos);
-            glLightfv(GL_LIGHT0, GL_AMBIENT, lamb);
-            glLightfv(GL_LIGHT0, GL_DIFFUSE, ldiff);
         }
         glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
         draw_meshes(true);
