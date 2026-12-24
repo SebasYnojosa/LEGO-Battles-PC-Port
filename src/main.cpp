@@ -428,7 +428,7 @@ int run_verify_all(const lb::NdsRom& rom) {
 } // namespace
 
 #ifndef LB_VERSION_STRING
-#define LB_VERSION_STRING "0.0.1.3"
+#define LB_VERSION_STRING "0.0.1.4"
 #endif
 
 int main(int argc, char** argv) {
@@ -701,8 +701,12 @@ int main(int argc, char** argv) {
                                           : lb::GameData::role_category_name(u.role_cat);
             sorted_unit_order[i] = i;
         }
-        // Y-sort once per map load so units/buildings further south render cleanly in front
+        // Altitude + Y-sort once per map load: Ground/Water/Buildings first, flying Air units (bp->is_air) ALWAYS on top
+        // (matches ARM9 FUN_0203b3ac +0xBF depth boost for Air units!)
         std::sort(sorted_unit_order.begin(), sorted_unit_order.end(), [&](size_t a, size_t b) {
+            const bool a_air = (resolved_units[a].bp && resolved_units[a].bp->is_air);
+            const bool b_air = (resolved_units[b].bp && resolved_units[b].bp->is_air);
+            if (a_air != b_air) return !a_air;
             const auto& ua = current_map.placed_units[a];
             const auto& ub = current_map.placed_units[b];
             if (ua.y != ub.y) return ua.y < ub.y;
@@ -1164,7 +1168,12 @@ int main(int argc, char** argv) {
             const auto& ents = sim.entities();
             sim_draw_order.resize(ents.size());
             for (size_t i = 0; i < ents.size(); ++i) sim_draw_order[i] = i;
+            // Exact DS depth layering (ARM9 FUN_0203b3ac +0xBF Z-boost for Air units):
+            // Render all Ground/Water units & Buildings first (Y-sorted), then ALL flying Air units ON TOP (Y-sorted)!
             std::sort(sim_draw_order.begin(), sim_draw_order.end(), [&](size_t a, size_t b) {
+                const bool a_air = (ents[a].domain == lb::MoveDomain::Air);
+                const bool b_air = (ents[b].domain == lb::MoveDomain::Air);
+                if (a_air != b_air) return !a_air;
                 if (ents[a].y != ents[b].y) return ents[a].y < ents[b].y;
                 return ents[a].x < ents[b].x;
             });
@@ -1179,10 +1188,23 @@ int main(int argc, char** argv) {
                     continue;
                 }
 
+                // Subtle ground shadow beneath flying Air units so altitude above ground troops is unmistakable
+                if (e.domain == lb::MoveDomain::Air) {
+                    const float srx = (e.footprint_w >= 2 ? 17.0f : 11.0f) * zoom;
+                    const float sry = (e.footprint_w >= 2 ? 9.0f : 6.0f) * zoom;
+                    const ImVec2 shc(cx, cy + 12.0f * zoom);
+                    ImVec2 sh[20];
+                    for (int k = 0; k < 20; ++k) {
+                        const float ang = static_cast<float>(k) * (6.2831853f / 20.0f);
+                        sh[k] = ImVec2(shc.x + std::cos(ang) * srx, shc.y + std::sin(ang) * sry);
+                    }
+                    bg->AddConvexPolyFilled(sh, 20, IM_COL32(0, 0, 0, 75));
+                }
+
                 // Selection oval under feet
                 if (e.selected) {
-                    const float rx = (e.is_building ? 20.0f : 11.0f) * zoom;
-                    const float ry = (e.is_building ? 11.0f : 6.0f) * zoom;
+                    const float rx = (e.is_building ? 20.0f : (e.footprint_w >= 2 ? 18.0f : 11.0f)) * zoom;
+                    const float ry = (e.is_building ? 11.0f : (e.footprint_w >= 2 ? 10.0f : 6.0f)) * zoom;
                     const ImVec2 sc(cx, cy + 2.0f * zoom);
                     // Draw crisp ellipse via 24-segment polyline
                     ImVec2 ring[24];
@@ -1198,8 +1220,9 @@ int main(int argc, char** argv) {
                 if (show_2d_sprites && e.bp != nullptr) {
                     lb::SpriteDrawSpec spec{};
                     const int subpal = lb::SpriteBank::subpalette_for_slot(e.player_slot);
-                    const bool do_anim = e.is_moving || (animate_sprites && !e.is_building && e.role_cat == 0 && e.is_moving);
-                    if (sprite_bank.resolve_entity_sprite(rom, *e.bp, subpal, e.facing_dir, e.anim_phase, do_anim, spec)) {
+                    const bool do_anim_2d = e.is_2d_walk_active();
+                    const float anim_sec_2d = e.anim_frame / 15.0f;
+                    if (sprite_bank.resolve_entity_sprite(rom, *e.bp, subpal, e.facing_dir, anim_sec_2d, do_anim_2d, spec)) {
                         const float dw = static_cast<float>(spec.src_w) * zoom;
                         const float dh = static_cast<float>(spec.src_h) * zoom;
                         const float x0 = cx - dw * spec.anchor_x;
@@ -1213,9 +1236,9 @@ int main(int argc, char** argv) {
                         drew_sprite = true;
                     } else if (e.bp->asset_path.rfind("Models/", 0) == 0) {
                         float draw_px = 72.0f;
-                        const GLuint icon = model_renderer.get_map_icon_texture(
-                            rom, e.bp->asset_path, subpal, e.anim_phase, animate_sprites || e.is_moving,
-                            &draw_px, e.yaw_deg, e.is_moving);
+                        const GLuint icon = model_renderer.get_entity_map_icon_texture(
+                            rom, e.id, e.bp->asset_path, subpal, e.current_3d_frame(),
+                            e.visual_yaw_deg, &draw_px);
                         if (icon != 0) {
                             const float sz = draw_px * zoom;
                             const float x0 = cx - sz * 0.5f;

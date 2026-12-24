@@ -564,4 +564,59 @@ GLuint ModelRenderer3D::get_map_icon_texture(const NdsRom& rom, const std::strin
     return entry.tex;
 }
 
+GLuint ModelRenderer3D::get_entity_map_icon_texture(const NdsRom& rom, uint32_t entity_id,
+                                                    const std::string& asset_base_path,
+                                                    int team_subpalette, int target_frame,
+                                                    float yaw_deg, float* out_draw_px) {
+    if (!initialized_) return 0;
+    team_subpalette = std::clamp(team_subpalette, 0, 15);
+    // Quantize smooth yaw to 2-degree increments so smooth turning looks fluid while idle units never re-render
+    const float q_yaw = std::round(yaw_deg * 0.5f) * 2.0f;
+    const std::string key = "@ent#" + std::to_string(entity_id) + "#" + asset_base_path + "#" + std::to_string(team_subpalette);
+
+    const std::string path = asset_base_path + ".nsbmd";
+    UploadedNsbmd* up = get_model(rom, path);
+    if (!up) {
+        map_icons_[key] = CachedMapIcon{};
+        return 0;
+    }
+
+    constexpr int kIconSize = 128;
+    if (out_draw_px) {
+        const float world_r = up->has_anim ? up->idle_radius : up->model.radius;
+        const float half = std::max(static_cast<float>(kIconSize) * 0.5f, world_r + 4.0f);
+        *out_draw_px = half * 2.0f;
+    }
+
+    const int frame = up->has_anim ? std::clamp(target_frame, 0, std::max(0, up->anim.num_frames - 1)) : -1;
+    auto& entry = map_icons_[key];
+    if (entry.tex != 0 && entry.last_frame == frame && std::fabs(entry.last_yaw - q_yaw) < 0.01f) {
+        return entry.tex;
+    }
+
+    if (!ensure_icon_fbo(kIconSize)) return entry.tex;
+
+    if (entry.tex == 0) {
+        glGenTextures(1, &entry.tex);
+        glBindTexture(GL_TEXTURE_2D, entry.tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kIconSize, kIconSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+
+    p_glBindFramebuffer(kGL_FRAMEBUFFER, icon_fbo_);
+    p_glFramebufferTexture2D(kGL_FRAMEBUFFER, kGL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, entry.tex, 0);
+    p_glFramebufferRenderbuffer(kGL_FRAMEBUFFER, kGL_DEPTH_ATTACHMENT, kGL_RENDERBUFFER, icon_depth_rbo_);
+
+    if (p_glCheckFramebufferStatus(kGL_FRAMEBUFFER) == kGL_FRAMEBUFFER_COMPLETE) {
+        render_into_bound_fbo(*up, kIconSize, kIconSize, q_yaw, 45.0f, 1.0f, false, true, true, team_subpalette, frame, true);
+        entry.last_frame = frame;
+        entry.last_yaw = q_yaw;
+    }
+
+    p_glBindFramebuffer(kGL_FRAMEBUFFER, 0);
+    return entry.tex;
+}
+
 } // namespace lb

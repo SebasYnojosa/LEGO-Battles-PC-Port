@@ -102,6 +102,26 @@ bool parse_entities_ebp(const std::vector<uint8_t>& dec, const GameData& gd,
         bp.display_name = gd.loc(loc_id);
         bp.render_mode = rec[0x09];
         bp.speed_fx = read_u32(rec + 0x0C);
+        bp.can_walk_land = (rec[0x16] != 0);
+        bp.can_cross_water = (rec[0x18] != 0);
+        bp.can_cross_cliffs = (rec[0x19] != 0);
+        bp.occupies_ground = (rec[0x1A] != 0);
+        bp.is_air = (rec[0x1B] != 0);
+        bp.footprint_code = rec[0x1D];
+        // Exact DS FUN_02001170 footprint size table (1=1x1, 2=2x2, 3=3x3, 4..9=Bridges, 10..11=Gates)
+        switch (bp.footprint_code) {
+            case 2:  bp.footprint_w = 2; bp.footprint_h = 2; break;
+            case 3:  bp.footprint_w = 3; bp.footprint_h = 3; break;
+            case 4:  bp.footprint_w = 2; bp.footprint_h = 3; break;
+            case 5:  bp.footprint_w = 2; bp.footprint_h = 6; break;
+            case 6:  bp.footprint_w = 2; bp.footprint_h = 9; break;
+            case 7:  bp.footprint_w = 3; bp.footprint_h = 2; break;
+            case 8:  bp.footprint_w = 6; bp.footprint_h = 2; break;
+            case 9:  bp.footprint_w = 9; bp.footprint_h = 2; break;
+            case 10: bp.footprint_w = 1; bp.footprint_h = 4; break;
+            case 11: bp.footprint_w = 4; bp.footprint_h = 1; break;
+            default: bp.footprint_w = 1; bp.footprint_h = 1; break;
+        }
         bp.asset_path = read_cstr(str_pool, str_pool_len, read_u32(rec + 0x24));
 
         if (bp.raw_type == 0) {

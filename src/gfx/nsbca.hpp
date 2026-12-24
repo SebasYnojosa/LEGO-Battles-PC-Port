@@ -20,6 +20,19 @@ struct NsbcaClip {
     }
 };
 
+// Lightweight 3D animation timeline spec (ARM9 0x02142864 clips + restored .nsbca transition ranges)
+struct NsbcaTimelineSpec {
+    bool valid = false;
+    int idle_s = 0, idle_e = 0, idle_d = 1;
+    int move_s = 0, move_e = 0, move_d = 1;
+    int atk_s  = 0, atk_e  = 0, atk_d  = 1;
+    int to_move_s = -1, to_move_e = -1; // Optional Idle -> Move transition frames in .nsbca
+    int to_idle_s = -1, to_idle_e = -1; // Optional Move -> Idle transition frames in .nsbca
+};
+
+// Lookup the 3D animation timeline spec by asset path (e.g. "Models/W_Dragon") without loading the .nsbca file
+NsbcaTimelineSpec lookup_nsbca_timeline(const std::string& asset_path);
+
 struct NsbcaNodeTrack {
     uint32_t info = 0;
     bool identity = false;

@@ -143,46 +143,51 @@ RowMat4 decode_rot_index(const std::vector<uint8_t>& data, size_t rot3_base, siz
     return RowMat4::identity();
 }
 
-// Exact 3D unit animation clip ranges recovered from ARM9 0x02142864 (FUN_0200ce5c / FUN_0200d170).
+// Exact 5-slot 3D unit animation clip ranges recovered from ARM9 0x02142864 (FUN_0200ce5c / FUN_0200d170),
+// plus the authored Idle->Move and Move->Idle transition frame ranges baked into the .nsbca files.
 struct ClipDef {
     const char* stem_lower;
     int idle_s, idle_e, idle_d;
     int move_s, move_e, move_d;
     int atk_s,  atk_e,  atk_d;
+    int s3_s,   s3_e,   s3_d;   // ARM9 Slot 3 (unused in shipping DS; -1 = duplicate/empty)
+    int s4_s,   s4_e,   s4_d;   // ARM9 Slot 4 (unused in shipping DS; -1 = duplicate/empty)
+    int to_move_s, to_move_e;   // Authored Idle -> Move transition frames (-1 = none)
+    int to_idle_s, to_idle_e;   // Authored Move -> Idle transition frames (-1 = none)
 };
 
 constexpr ClipDef kArm9Clips[] = {
-    {"k_ballista",       0,  0, 1,   0, 30, 1,  60, 60, 1},
-    {"k_catapult",       0,  0, 1,   0, 25, 1,  50, 75, 1},
-    {"k_dragon",        50, 88, 1,   0, 40, 1,  50, 88, 1},
-    {"k_transportship",  0, 40, 1,   0, 40, 1,   0, 40, 1},
-    {"w_ballista",       0,  0, 1,   0, 25, 1,   0,  0, 1},
-    {"w_giant",          0,  0, 1,  32, 62, 1,  63,100, 1},
-    {"w_dragon",        50, 88, 1,   0, 40, 1,  50, 88, 1},
-    {"w_transportship",  0, 40, 1,   0, 40, 1,   0, 40, 1},
-    {"p_transport",      0, 40, 1,   0, 40, 1,   0, 40, 1},
-    {"p_clipper",        0, 40, 1,   0, 40, 1,   0, 40, 1},
-    {"p_battleship",     0, 40, 1,   0, 40, 1,   0, 40, 1},
-    {"p_flagship",       0, 40, 1,   0, 40, 1,   0, 40, 1},
-    {"i_transport",      0, 40, 1,   0, 40, 1,   0, 40, 1},
-    {"i_clipper",        0, 40, 1,   0, 40, 1,   0, 40, 1},
-    {"i_battleship",     0, 40, 1,   0, 40, 1,   0, 40, 1},
-    {"i_flagship",       0, 40, 1,   0, 40, 1,   0, 40, 1},
-    {"e_eaglebase",      0, 40, 1,  55, 95, 1,   0, 40, 1},
-    {"e_clawtank",       0, 25, 1,  50, 75, 1,  25, 50, 1},
-    {"e_heroship",       0, 40, 1,  50, 90, 1,   0, 40, 1},
-    {"e_reconship",      0, 40, 1,  60,100, 1,   0, 40, 1},
-    {"a_ship",           0, 40, 1,  55, 95, 1,   0, 40, 1},
-    {"a_scout",          0, 40, 1,  50, 90, 1,   0, 40, 1},
-    {"a_fighter",        0, 40, 1,  55, 95, 1,   0, 40, 1},
-    {"a_transport",      0, 50, 1,  70,120, 1,   0, 50, 1},
-    {"d_flymachine",     0, 40, 1,  55, 95, 1,  40, 55, 1},
-    {"t_dirigible",      0, 40, 1,  55, 95, 1,  40, 55, 1},
-    {"c_hotrod",         0, 30, 1,  40, 70, 1,   0, 30, 1},
-    {"s_cruiser",        0, 40, 1,  50, 90, 1,   0, 40, 1},
-    {"l_golem",         61, 61, 1,   0, 31, 1,  31, 61, 1},
-    {"n_airship",        0, 30, 1,  40, 70, 1,   0, 30, 1},
-    {"p_shark",          0, 40, 1,  55, 81, 1, 110,130, 1},
+    {"k_ballista",       0,  0, 1,   0, 30, 1,  60, 60, 1,  30, 60, 1,  -1, -1, 1,  -1, -1,  -1, -1},
+    {"k_catapult",       0,  0, 1,   0, 25, 1,  50, 75, 1,  25, 50, 1,  -1, -1, 1,  -1, -1,  -1, -1},
+    {"k_dragon",        50, 88, 1,   0, 40, 1,  50, 88, 1,  -1, -1, 1,  -1, -1, 1,  88, 98,  40, 50},
+    {"k_transportship",  0, 40, 1,   0, 40, 1,   0, 40, 1,  -1, -1, 1,  -1, -1, 1,  -1, -1,  -1, -1},
+    {"w_ballista",       0,  0, 1,   0, 25, 1,   0,  0, 1,  -1, -1, 1,  -1, -1, 1,  -1, -1,  -1, -1},
+    {"w_giant",          0,  0, 1,  32, 62, 1,  63,100, 1,  -1, -1, 1, 101,131, 1,  -1, -1,  -1, -1},
+    {"w_dragon",        50, 88, 1,   0, 40, 1,  50, 88, 1,  -1, -1, 1,  -1, -1, 1,  88, 98,  40, 50},
+    {"w_transportship",  0, 40, 1,   0, 40, 1,   0, 40, 1,  -1, -1, 1,  -1, -1, 1,  -1, -1,  -1, -1},
+    {"p_transport",      0, 40, 1,   0, 40, 1,   0, 40, 1,  -1, -1, 1,  -1, -1, 1,  -1, -1,  -1, -1},
+    {"p_clipper",        0, 40, 1,   0, 40, 1,   0, 40, 1,  -1, -1, 1,  -1, -1, 1,  -1, -1,  -1, -1},
+    {"p_battleship",     0, 40, 1,   0, 40, 1,   0, 40, 1,  -1, -1, 1,  -1, -1, 1,  -1, -1,  -1, -1},
+    {"p_flagship",       0, 40, 1,   0, 40, 1,   0, 40, 1,  -1, -1, 1,  -1, -1, 1,  -1, -1,  -1, -1},
+    {"i_transport",      0, 40, 1,   0, 40, 1,   0, 40, 1,  -1, -1, 1,  -1, -1, 1,  -1, -1,  -1, -1},
+    {"i_clipper",        0, 40, 1,   0, 40, 1,   0, 40, 1,  -1, -1, 1,  -1, -1, 1,  -1, -1,  -1, -1},
+    {"i_battleship",     0, 40, 1,   0, 40, 1,   0, 40, 1,  -1, -1, 1,  -1, -1, 1,  -1, -1,  -1, -1},
+    {"i_flagship",       0, 40, 1,   0, 40, 1,   0, 40, 1,  -1, -1, 1,  -1, -1, 1,  -1, -1,  -1, -1},
+    {"e_eaglebase",      0, 40, 1,  55, 95, 1,   0, 40, 1,  -1, -1, 1,  -1, -1, 1,  40, 55,  95,110},
+    {"e_clawtank",       0, 25, 1,  50, 75, 1,  25, 50, 1,  75,100, 1,  -1, -1, 1,  25, 50,  75,100},
+    {"e_heroship",       0, 40, 1,  50, 90, 1,   0, 40, 1,  -1, -1, 1,  -1, -1, 1,  40, 50,  90,100},
+    {"e_reconship",      0, 40, 1,  60,100, 1,   0, 40, 1,  -1, -1, 1,  -1, -1, 1,  40, 60, 100,120},
+    {"a_ship",           0, 40, 1,  55, 95, 1,   0, 40, 1,  -1, -1, 1,  -1, -1, 1,  40, 55,  95,110},
+    {"a_scout",          0, 40, 1,  50, 90, 1,   0, 40, 1,  -1, -1, 1,  -1, -1, 1,  40, 50,  90,100},
+    {"a_fighter",        0, 40, 1,  55, 95, 1,   0, 40, 1,  -1, -1, 1,  -1, -1, 1,  40, 55,  95,110},
+    {"a_transport",      0, 50, 1,  70,120, 1,   0, 50, 1,  -1, -1, 1,  -1, -1, 1,  50, 70, 120,140},
+    {"d_flymachine",     0, 40, 1,  55, 80, 1,  40, 55, 1,  95,110, 1,  -1, -1, 1,  40, 55,  -1, -1},
+    {"t_dirigible",      0, 40, 1,  55, 95, 1,  40, 55, 1,  95,110, 1,  -1, -1, 1,  40, 55,  95,110},
+    {"c_hotrod",         0, 30, 1,  40, 70, 1,   0, 30, 1,  -1, -1, 1,  -1, -1, 1,  30, 40,  70, 80},
+    {"s_cruiser",        0, 40, 1,  50, 90, 1,   0, 40, 1,  -1, -1, 1,  -1, -1, 1,  40, 50,  90,100},
+    {"l_golem",         61, 61, 1,   0, 31, 1,  31, 61, 1,  -1, -1, 1,  -1, -1, 1,  -1, -1,  -1, -1},
+    {"n_airship",        0, 30, 1,  40, 70, 1,   0, 30, 1,  -1, -1, 1,  -1, -1, 1,  30, 40,  -1, -1},
+    {"p_shark",          0, 40, 1,  55, 81, 1, 110,130, 1,  85,100, 1,  -1, -1, 1,  40, 55,  85,100},
 };
 
 std::string extract_stem_lower(const std::string& path) {
@@ -195,6 +200,23 @@ std::string extract_stem_lower(const std::string& path) {
 }
 
 } // namespace
+
+NsbcaTimelineSpec lookup_nsbca_timeline(const std::string& asset_path) {
+    NsbcaTimelineSpec spec;
+    const std::string stem = extract_stem_lower(asset_path);
+    for (const auto& cd : kArm9Clips) {
+        if (stem == cd.stem_lower) {
+            spec.valid = true;
+            spec.idle_s = cd.idle_s; spec.idle_e = cd.idle_e; spec.idle_d = std::max(1, cd.idle_d);
+            spec.move_s = cd.move_s; spec.move_e = cd.move_e; spec.move_d = std::max(1, cd.move_d);
+            spec.atk_s  = cd.atk_s;  spec.atk_e  = cd.atk_e;  spec.atk_d  = std::max(1, cd.atk_d);
+            spec.to_move_s = cd.to_move_s; spec.to_move_e = cd.to_move_e;
+            spec.to_idle_s = cd.to_idle_s; spec.to_idle_e = cd.to_idle_e;
+            return spec;
+        }
+    }
+    return spec;
+}
 
 void NsbcaAnim::evaluate_frame(int frame,
                                const std::vector<RowMat4>& base_locals,
@@ -446,20 +468,54 @@ bool load_nsbca_from_rom(const NdsRom& rom, const std::string& nitro_path, Nsbca
 
     if (matched) {
         auto clamp_f = [max_f](int f) { return std::clamp(f, 0, max_f); };
+        auto add_unique = [&](const std::string& label, int s, int e, int d) {
+            if (s < 0 || e < 0 || s > max_f) return;
+            s = clamp_f(s);
+            e = clamp_f(e);
+            if (e < s) return;
+            for (const auto& c : out.clips) {
+                if (c.start_frame == s && c.end_frame == e) return;
+            }
+            out.clips.push_back({label, s, e, std::max(1, d)});
+        };
+
         out.idle_start = clamp_f(matched->idle_s);
         out.idle_end = clamp_f(matched->idle_e);
         out.idle_divisor = std::max(1, matched->idle_d);
 
-        out.clips.push_back({"Idle", out.idle_start, out.idle_end, out.idle_divisor});
-        const int ms = clamp_f(matched->move_s);
-        const int me = clamp_f(matched->move_e);
-        if (ms != out.idle_start || me != out.idle_end) {
-            out.clips.push_back({"Move", ms, me, std::max(1, matched->move_d)});
+        add_unique("Idle", out.idle_start, out.idle_end, out.idle_divisor);
+        add_unique("Move", matched->move_s, matched->move_e, matched->move_d);
+        add_unique("Attack", matched->atk_s, matched->atk_e, matched->atk_d);
+        if (matched->s3_s >= 0 && matched->s3_s <= max_f) {
+            add_unique("ARM9 Slot 3 (Unused)", matched->s3_s, matched->s3_e, matched->s3_d);
         }
-        const int as = clamp_f(matched->atk_s);
-        const int ae = clamp_f(matched->atk_e);
-        if ((as != out.idle_start || ae != out.idle_end) && (as != ms || ae != me)) {
-            out.clips.push_back({"Attack", as, ae, std::max(1, matched->atk_d)});
+        if (matched->s4_s >= 0 && matched->s4_s <= max_f) {
+            add_unique("ARM9 Slot 4 (Unused)", matched->s4_s, matched->s4_e, matched->s4_d);
+        }
+
+        // Detect any remaining uncovered transition/gap ranges baked inside the .nsbca timeline!
+        std::vector<uint8_t> covered(static_cast<size_t>(out.num_frames), 0);
+        for (const auto& c : out.clips) {
+            for (int f = c.start_frame; f <= c.end_frame && f < out.num_frames; ++f) {
+                covered[static_cast<size_t>(f)] = 1;
+            }
+        }
+        int g_idx = 1;
+        int f = 0;
+        while (f < out.num_frames) {
+            if (covered[static_cast<size_t>(f)]) {
+                f++;
+                continue;
+            }
+            const int gs = f;
+            while (f < out.num_frames && !covered[static_cast<size_t>(f)]) f++;
+            const int ge = f - 1;
+            if (ge - gs + 1 >= 3) {
+                // Include 1 boundary frame on the left if adjacent to a clip so the transition pose connects smoothly
+                const int cs = (gs > 0) ? (gs - 1) : gs;
+                const int ce = (ge < max_f) ? (ge + 1) : ge;
+                add_unique("Transition / Gap #" + std::to_string(g_idx++), cs, ce, 1);
+            }
         }
     } else {
         out.idle_start = 0;

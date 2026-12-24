@@ -29,6 +29,7 @@ struct UploadedNsbmd {
 struct CachedMapIcon {
     GLuint tex = 0;
     int last_frame = -999;
+    float last_yaw = -999.0f;
 };
 
 // Offscreen OpenGL FBO renderer for interactive 3D model previewing and animated isometric map icon baking.
@@ -49,12 +50,18 @@ public:
                           bool wireframe, bool lighting, bool transparent_bg,
                           int team_subpalette = 2, int anim_frame = -1);
 
-    // Bake/update an authentic Nintendo DS 1:1 pixel orthographic sprite of a 3D unit (matching ARM9 FUN_0203b3ac
-    // G3_OrthoW + FUN_0203cfc4 45-deg pitch + DISP3DCNT 1px black Edge Marking) and return its exact DS pixel size.
+    // Bake/update an authentic Nintendo DS 1:1 pixel orthographic sprite of a 3D unit (Debugger Mode)
     GLuint get_map_icon_texture(const NdsRom& rom, const std::string& asset_base_path,
                                 int team_subpalette, float anim_time_sec, bool animate,
                                 float* out_draw_px = nullptr,
                                 float yaw_deg = 35.0f, bool moving = false);
+
+    // Per-entity Play Mode icon baker: renders an exact NSBCA frame and continuous yaw into a dedicated
+    // FBO texture keyed by `entity_id`, so sibling 3D units never overwrite each other's animation frame!
+    GLuint get_entity_map_icon_texture(const NdsRom& rom, uint32_t entity_id,
+                                       const std::string& asset_base_path,
+                                       int team_subpalette, int target_frame,
+                                       float yaw_deg, float* out_draw_px = nullptr);
 
 private:
     bool ensure_fbo(int w, int h);

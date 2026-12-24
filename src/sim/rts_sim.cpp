@@ -21,26 +21,16 @@ bool contains_icase(const std::string& hay, const char* needle) {
 } // namespace
 
 MoveDomain RtsSim::infer_move_domain(const EntityBlueprint* bp, uint8_t role_cat) {
-    if (role_cat == 5) {
-        // Transport ships (Mars uses hover/spaceship transports that fly!)
-        if (bp && (contains_icase(bp->internal_name, "E_") || contains_icase(bp->internal_name, "A_") ||
-                   contains_icase(bp->internal_name, "Saucer") || contains_icase(bp->internal_name, "Shuttle"))) {
-            return MoveDomain::Air;
-        }
-        return MoveDomain::Water;
+    // Use exact Nintendo DS BP/Entities.ebp flags (verified from ARM9 FUN_0203b3ac & FUN_0207dd94):
+    //   0x1B (is_air)           -> Air plane (flies over ground/water/cliffs, collides only on Air plane)
+    //   !0x16 && 0x18           -> Water plane (naval ships & Shark)
+    //   otherwise               -> Land plane
+    if (bp) {
+        if (bp->is_air) return MoveDomain::Air;
+        if (!bp->can_walk_land && bp->can_cross_water) return MoveDomain::Water;
+        return MoveDomain::Land;
     }
-    if (!bp) return MoveDomain::Land;
-    const std::string& n = bp->internal_name;
-    if (contains_icase(n, "Dragon") || contains_icase(n, "Gryphon") || contains_icase(n, "UFO") ||
-        contains_icase(n, "Saucer") || contains_icase(n, "Jet") || contains_icase(n, "Vulture") ||
-        contains_icase(n, "Fairy") || contains_icase(n, "Wasp") || contains_icase(n, "Ship_Mars")) {
-        return MoveDomain::Air;
-    }
-    if (contains_icase(n, "Ship") || contains_icase(n, "Boat") || contains_icase(n, "Raft") ||
-        contains_icase(n, "Shark") || contains_icase(n, "Kraken") || contains_icase(n, "Galleon")) {
-        return MoveDomain::Water;
-    }
-    return MoveDomain::Land;
+    return (role_cat == 5) ? MoveDomain::Water : MoveDomain::Land;
 }
 
 void RtsSim::update_facing_from_delta(SimEntity& e, float dx, float dy) {
@@ -73,9 +63,193 @@ void RtsSim::update_facing_from_delta(SimEntity& e, float dx, float dy) {
 bool RtsSim::is_in_ds_align_box(const SimEntity& e) {
     // Exact Nintendo DS AlignToTileSeeker tolerance check (verified from ARM9 FUN_020559cc @ 0x020559cc):
     // Within a 24x16 pixel tile (center = (12, 8)), aligned iff sub_x in [6..17] px and sub_y in [6..9] px!
-    const float sub_x = (e.x - static_cast<float>(e.tile_x)) * 24.0f;
-    const float sub_y = (e.y - static_cast<float>(e.tile_y)) * 16.0f;
+    const float origin_x = static_cast<float>(e.tile_x) + static_cast<float>(e.footprint_w - 1) * 0.5f;
+    const float origin_y = static_cast<float>(e.tile_y) + static_cast<float>(e.footprint_h - 1) * 0.5f;
+    const float sub_x = (e.x - origin_x) * 24.0f;
+    const float sub_y = (e.y - origin_y) * 16.0f;
     return (sub_x >= 6.0f && sub_x <= 17.0f && sub_y >= 6.0f && sub_y <= 9.0f);
+}
+
+int SimEntity::current_3d_frame() const {
+    if (!anim3d_spec.valid) return 0;
+    const int f = std::max(0, static_cast<int>(anim_frame));
+    switch (anim_state) {
+        case AnimState::ToMove:
+            if (anim3d_spec.to_move_s >= 0 && anim3d_spec.to_move_e >= anim3d_spec.to_move_s) {
+                return std::clamp(anim3d_spec.to_move_s + f, anim3d_spec.to_move_s, anim3d_spec.to_move_e);
+            }
+            return anim3d_spec.move_s;
+        case AnimState::Move:
+            return std::clamp(anim3d_spec.move_s + f, anim3d_spec.move_s, anim3d_spec.move_e);
+        case AnimState::ToIdle:
+            if (anim3d_spec.to_idle_s >= 0 && anim3d_spec.to_idle_e >= anim3d_spec.to_idle_s) {
+                return std::clamp(anim3d_spec.to_idle_s + f, anim3d_spec.to_idle_s, anim3d_spec.to_idle_e);
+            }
+            return anim3d_spec.idle_s;
+        case AnimState::Attack:
+            return std::clamp(anim3d_spec.atk_s + f, anim3d_spec.atk_s, anim3d_spec.atk_e);
+        case AnimState::Idle:
+        default:
+            return std::clamp(anim3d_spec.idle_s + f, anim3d_spec.idle_s, anim3d_spec.idle_e);
+    }
+}
+
+void RtsSim::update_entity_animation(SimEntity& e, float dt) {
+    // 1. Smoothly slerp 3D visual yaw toward target yaw along the shortest angular arc
+    if (e.is_3d) {
+        float diff = std::fmod(e.yaw_deg - e.visual_yaw_deg + 540.0f, 360.0f) - 180.0f;
+        const float max_turn = 420.0f * dt; // 45 deg in ~0.11s -> fluid, snappy turn
+        if (std::fabs(diff) <= max_turn) {
+            e.visual_yaw_deg = e.yaw_deg;
+        } else {
+            e.visual_yaw_deg += (diff > 0.0f ? max_turn : -max_turn);
+        }
+    }
+
+    // 2. Exact DS AnimationSet transition state machine (FUN_0200caf4 + FUN_0200cc14 + vfunc_02/03/04):
+    //    - Idle interrupts immediately into Move (or authored Idle->Move transition clip for 3D units).
+    //    - Stopping Move sets anim_finishing=true so the current cycle finishes smoothly to its end frame
+    //      before transitioning (through authored Move->Idle clip if present) back into Idle!
+    if (e.is_3d && e.anim3d_spec.valid) {
+        const auto& sp = e.anim3d_spec;
+        const int idle_len = std::max(1, sp.idle_e - sp.idle_s + 1);
+        const int move_len = std::max(1, sp.move_e - sp.move_s + 1);
+        const bool has_to_move = (sp.to_move_s >= 0 && sp.to_move_e > sp.to_move_s);
+        const bool has_to_idle = (sp.to_idle_s >= 0 && sp.to_idle_e > sp.to_idle_s);
+        const int to_move_len = has_to_move ? (sp.to_move_e - sp.to_move_s + 1) : 0;
+        const int to_idle_len = has_to_idle ? (sp.to_idle_e - sp.to_idle_s + 1) : 0;
+        const bool same_idle_move = (sp.idle_s == sp.move_s && sp.idle_e == sp.move_e);
+
+        switch (e.anim_state) {
+            case AnimState::Idle: {
+                if (e.is_moving && !same_idle_move) {
+                    // Exact DS FUN_0200cc14: Idle (slot 0) interrupts immediately!
+                    e.anim_finishing = false;
+                    e.anim_frame = 0.0f;
+                    e.anim_state = has_to_move ? AnimState::ToMove : AnimState::Move;
+                } else if (idle_len > 1) {
+                    const float fps = 30.0f / static_cast<float>(std::max(1, sp.idle_d));
+                    e.anim_frame = std::fmod(e.anim_frame + dt * fps, static_cast<float>(idle_len));
+                } else {
+                    e.anim_frame = 0.0f;
+                }
+                break;
+            }
+            case AnimState::ToMove: {
+                e.anim_frame += dt * 30.0f;
+                if (e.anim_frame >= static_cast<float>(to_move_len - 1)) {
+                    e.anim_frame = 0.0f;
+                    if (e.is_moving) {
+                        e.anim_state = AnimState::Move;
+                        e.anim_finishing = false;
+                    } else {
+                        e.anim_state = has_to_idle ? AnimState::ToIdle : AnimState::Idle;
+                        e.anim_finishing = false;
+                    }
+                }
+                break;
+            }
+            case AnimState::Move: {
+                if (!e.is_moving) {
+                    if (has_to_idle) {
+                        // Models with an authored Move->Idle transition clip (Mars/Alien ships, Dragons, Dirigible, Shark)
+                        // enter the smooth landing/leveling clip immediately instead of looping Move in place!
+                        e.anim_finishing = false;
+                        e.anim_frame = 0.0f;
+                        e.anim_state = AnimState::ToIdle;
+                        break;
+                    }
+                    e.anim_finishing = true;
+                } else {
+                    e.anim_finishing = false;
+                }
+                const float base_fps = 30.0f / static_cast<float>(std::max(1, sp.move_d));
+                if (e.anim_finishing) {
+                    // Never walk/roll in place for a full 1s+ loop: if very near the start of the cycle,
+                    // ease back to frame 0; otherwise finish the stride briskly (<= ~0.25s).
+                    if (e.anim_frame <= 6.0f) {
+                        e.anim_frame -= dt * base_fps * 1.5f;
+                        if (e.anim_frame <= 0.0f) {
+                            e.anim_finishing = false;
+                            e.anim_frame = 0.0f;
+                            e.anim_state = AnimState::Idle;
+                        }
+                    } else {
+                        const float rem = static_cast<float>(move_len) - e.anim_frame;
+                        const float speed_boost = (rem > 8.0f) ? 2.5f : 1.5f;
+                        e.anim_frame += dt * base_fps * speed_boost;
+                        if (e.anim_frame >= static_cast<float>(move_len)) {
+                            e.anim_finishing = false;
+                            e.anim_frame = 0.0f;
+                            e.anim_state = AnimState::Idle;
+                        }
+                    }
+                } else {
+                    e.anim_frame += dt * base_fps;
+                    if (e.anim_frame >= static_cast<float>(move_len)) {
+                        e.anim_frame = std::fmod(e.anim_frame, static_cast<float>(move_len));
+                    }
+                }
+                break;
+            }
+            case AnimState::ToIdle: {
+                if (e.is_moving) {
+                    // Immediately re-engage movement smoothly
+                    e.anim_frame = 0.0f;
+                    e.anim_finishing = false;
+                    e.anim_state = has_to_move ? AnimState::ToMove : AnimState::Move;
+                    break;
+                }
+                e.anim_frame += dt * 30.0f;
+                if (e.anim_frame >= static_cast<float>(to_idle_len - 1)) {
+                    e.anim_frame = 0.0f;
+                    e.anim_state = AnimState::Idle;
+                }
+                break;
+            }
+            case AnimState::Attack:
+            default: {
+                e.anim_state = AnimState::Idle;
+                e.anim_frame = 0.0f;
+                break;
+            }
+        }
+        return;
+    }
+
+    // 2D units (exact DS AnimationInstance2D::vfunc_02 @ 0x0200d300 = 15.0 FPS + snappy stride settle)
+    const int cycle_len = (e.role_cat == 4) ? 4 : 6; // Mounted=4-step trot {0,1,2,1}; Hero/Infantry=6-frame walk
+    if (e.anim_state == AnimState::Idle) {
+        if (e.is_moving) {
+            e.anim_state = AnimState::Move;
+            e.anim_finishing = false;
+            e.anim_frame = 0.0f;
+        }
+    } else if (e.anim_state == AnimState::Move) {
+        if (!e.is_moving) {
+            // If just starting a new stride (< 1.5 frames in), settle immediately so unit doesn't walk in place
+            if (e.anim_frame < 1.5f) {
+                e.anim_finishing = false;
+                e.anim_frame = 0.0f;
+                e.anim_state = AnimState::Idle;
+                return;
+            }
+            e.anim_finishing = true;
+        } else {
+            e.anim_finishing = false;
+        }
+        const float fps = e.anim_finishing ? 22.0f : 15.0f;
+        e.anim_frame += dt * fps;
+        if (e.anim_frame >= static_cast<float>(cycle_len)) {
+            if (e.anim_finishing) {
+                e.anim_finishing = false;
+                e.anim_frame = 0.0f;
+                e.anim_state = AnimState::Idle;
+            } else {
+                e.anim_frame = std::fmod(e.anim_frame, static_cast<float>(cycle_len));
+            }
+        }
+    }
 }
 
 void RtsSim::reset_from_map(const LoadedMap& map, const GameData& game_data) {
@@ -127,8 +301,8 @@ void RtsSim::reset_from_map(const LoadedMap& map, const GameData& game_data) {
 
         e.tile_x = u.x;
         e.tile_y = u.y;
-        e.x = static_cast<float>(u.x) + 0.5f;
-        e.y = static_cast<float>(u.y) + 0.5f;
+        e.footprint_w = (e.bp && e.bp->footprint_w > 0) ? static_cast<int>(e.bp->footprint_w) : 1;
+        e.footprint_h = (e.bp && e.bp->footprint_h > 0) ? static_cast<int>(e.bp->footprint_h) : 1;
 
         if (e.is_bridge) {
             const bool is_horiz = ((u.unit_index & 1u) == 0u);
@@ -147,12 +321,30 @@ void RtsSim::reset_from_map(const LoadedMap& map, const GameData& game_data) {
                 }
             }
         } else if (e.is_building) {
-            // Stamp building footprint center so units walk cleanly around structures
-            e.footprint_w = (u.role_cat == 7) ? 2 : 1;
-            e.footprint_h = (u.role_cat == 7) ? 2 : 1;
-            if (e.tile_x >= 0 && e.tile_x < width_ && e.tile_y >= 0 && e.tile_y < height_) {
-                eff_terrain_[static_cast<size_t>(e.tile_y) * width_ + e.tile_x] = 9;
+            // Stamp building footprint cells around EVNT center so ground units walk cleanly around structures
+            const int x0 = e.tile_x - (e.footprint_w / 2);
+            const int y0 = e.tile_y - (e.footprint_h / 2);
+            for (int dy = 0; dy < e.footprint_h; ++dy) {
+                for (int dx = 0; dx < e.footprint_w; ++dx) {
+                    const int bx = x0 + dx;
+                    const int by = y0 + dy;
+                    if (bx >= 0 && bx < width_ && by >= 0 && by < height_) {
+                        eff_terrain_[static_cast<size_t>(by) * width_ + bx] = 9;
+                    }
+                }
             }
+        }
+
+        // Visual center: for buildings EVNT (x,y) is the draw center; for movable units (1x1 or 2x2)
+        // anchor at (tile_x, tile_y) with center at (tile_x + fw*0.5, tile_y + fh*0.5) matching FUN_0203b2cc!
+        if (e.is_building || e.is_bridge) {
+            e.x = static_cast<float>(u.x) + 0.5f;
+            e.y = static_cast<float>(u.y) + 0.5f;
+        } else {
+            e.tile_x = std::clamp(e.tile_x, 0, std::max(0, width_ - e.footprint_w));
+            e.tile_y = std::clamp(e.tile_y, 0, std::max(0, height_ - e.footprint_h));
+            e.x = static_cast<float>(e.tile_x) + static_cast<float>(e.footprint_w) * 0.5f;
+            e.y = static_cast<float>(e.tile_y) + static_cast<float>(e.footprint_h) * 0.5f;
         }
 
         e.max_hp = (e.bp && e.bp->max_hp > 0) ? static_cast<int>(e.bp->max_hp) : 100;
@@ -167,16 +359,25 @@ void RtsSim::reset_from_map(const LoadedMap& map, const GameData& game_data) {
         }
 
         e.anim_phase = static_cast<float>((u.x * 13 + u.y * 7) & 15) * 0.11f;
+        e.visual_yaw_deg = e.yaw_deg;
+        if (e.bp && e.bp->asset_path.rfind("Models/", 0) == 0) {
+            e.is_3d = true;
+            e.anim3d_spec = lookup_nsbca_timeline(e.bp->asset_path);
+            if (e.anim3d_spec.valid && e.anim3d_spec.idle_e > e.anim3d_spec.idle_s) {
+                const int idle_len = e.anim3d_spec.idle_e - e.anim3d_spec.idle_s + 1;
+                e.anim_frame = static_cast<float>((u.x * 7 + u.y * 13) % idle_len);
+            }
+        }
         if (!e.is_building && !e.is_bridge) {
-            // Register unit in Battles::Sim::OccupationGrid (if two EVNT spawns share a tile, nudge to nearest free cell)
-            if (occupant_at(e.tile_x, e.tile_y, e.domain) != 0) {
-                auto [fx, fy] = find_nearest_walkable(e.tile_x, e.tile_y, e.domain, 4, e.id);
+            // Register unit's full footprint (1x1 or 2x2) in Battles::Sim::OccupationGrid (FUN_0207dd94)
+            if (footprint_blocker(e.tile_x, e.tile_y, e.footprint_w, e.footprint_h, e.domain, e.id) != 0) {
+                auto [fx, fy] = find_nearest_walkable(e.tile_x, e.tile_y, e.domain, 6, e.id, e.footprint_w, e.footprint_h);
                 e.tile_x = fx;
                 e.tile_y = fy;
-                e.x = static_cast<float>(fx) + 0.5f;
-                e.y = static_cast<float>(fy) + 0.5f;
+                e.x = static_cast<float>(fx) + static_cast<float>(e.footprint_w) * 0.5f;
+                e.y = static_cast<float>(fy) + static_cast<float>(e.footprint_h) * 0.5f;
             }
-            set_occupant(e.tile_x, e.tile_y, e.domain, e.id);
+            claim_footprint(e.tile_x, e.tile_y, e.footprint_w, e.footprint_h, e.domain, e.id);
         }
         entities_.push_back(std::move(e));
     }
@@ -206,6 +407,43 @@ void RtsSim::set_occupant(int tx, int ty, MoveDomain domain, uint32_t id) {
     g[static_cast<size_t>(ty) * width_ + tx] = id;
 }
 
+bool RtsSim::is_footprint_walkable(int tx, int ty, int fw, int fh, MoveDomain domain) const {
+    for (int dy = 0; dy < fh; ++dy) {
+        for (int dx = 0; dx < fw; ++dx) {
+            if (!is_cell_walkable(tx + dx, ty + dy, domain)) return false;
+        }
+    }
+    return true;
+}
+
+uint32_t RtsSim::footprint_blocker(int tx, int ty, int fw, int fh, MoveDomain domain, uint32_t ignore_id) const {
+    for (int dy = 0; dy < fh; ++dy) {
+        for (int dx = 0; dx < fw; ++dx) {
+            const uint32_t occ = occupant_at(tx + dx, ty + dy, domain);
+            if (occ != 0 && occ != ignore_id) return occ;
+        }
+    }
+    return 0;
+}
+
+void RtsSim::claim_footprint(int tx, int ty, int fw, int fh, MoveDomain domain, uint32_t id) {
+    for (int dy = 0; dy < fh; ++dy) {
+        for (int dx = 0; dx < fw; ++dx) {
+            set_occupant(tx + dx, ty + dy, domain, id);
+        }
+    }
+}
+
+void RtsSim::release_footprint(int tx, int ty, int fw, int fh, MoveDomain domain, uint32_t id) {
+    for (int dy = 0; dy < fh; ++dy) {
+        for (int dx = 0; dx < fw; ++dx) {
+            if (occupant_at(tx + dx, ty + dy, domain) == id) {
+                set_occupant(tx + dx, ty + dy, domain, 0);
+            }
+        }
+    }
+}
+
 const SimEntity* RtsSim::find_entity_by_id(uint32_t id) const {
     if (id == 0) return nullptr;
     for (const auto& e : entities_) {
@@ -226,20 +464,19 @@ bool RtsSim::is_cell_walkable(int tx, int ty, MoveDomain domain) const {
 }
 
 bool RtsSim::is_cell_free_for(int tx, int ty, const SimEntity& mover) const {
-    if (!is_cell_walkable(tx, ty, mover.domain)) return false;
-    const uint32_t occ = occupant_at(tx, ty, mover.domain);
-    return occ == 0 || occ == mover.id;
+    if (!is_footprint_walkable(tx, ty, mover.footprint_w, mover.footprint_h, mover.domain)) return false;
+    return footprint_blocker(tx, ty, mover.footprint_w, mover.footprint_h, mover.domain, mover.id) == 0;
 }
 
 std::pair<int, int> RtsSim::find_nearest_walkable(int tx, int ty, MoveDomain domain, int max_radius,
-                                                  uint32_t avoid_occupied_for_id) const {
-    tx = std::clamp(tx, 0, std::max(0, width_ - 1));
-    ty = std::clamp(ty, 0, std::max(0, height_ - 1));
+                                                  uint32_t avoid_occupied_for_id,
+                                                  int fw, int fh) const {
+    tx = std::clamp(tx, 0, std::max(0, width_ - fw));
+    ty = std::clamp(ty, 0, std::max(0, height_ - fh));
     auto cell_ok = [&](int x, int y) {
-        if (!is_cell_walkable(x, y, domain)) return false;
+        if (!is_footprint_walkable(x, y, fw, fh, domain)) return false;
         if (avoid_occupied_for_id != 0) {
-            const uint32_t occ = occupant_at(x, y, domain);
-            if (occ != 0 && occ != avoid_occupied_for_id) return false;
+            if (footprint_blocker(x, y, fw, fh, domain, avoid_occupied_for_id) != 0) return false;
         }
         return true;
     };
@@ -271,20 +508,20 @@ std::pair<int, int> RtsSim::find_nearest_walkable(int tx, int ty, MoveDomain dom
 
 bool RtsSim::find_path_astar(int sx, int sy, int gx, int gy, MoveDomain domain,
                              std::vector<std::pair<int, int>>& out_path,
-                             uint32_t avoid_occupied_for_id) const {
+                             uint32_t avoid_occupied_for_id,
+                             int fw, int fh) const {
     out_path.clear();
     if (width_ <= 0 || height_ <= 0) return false;
-    sx = std::clamp(sx, 0, width_ - 1);
-    sy = std::clamp(sy, 0, height_ - 1);
-    auto [fgx, fgy] = find_nearest_walkable(gx, gy, domain, 10, avoid_occupied_for_id);
-    if (!is_cell_walkable(fgx, fgy, domain)) return false;
+    sx = std::clamp(sx, 0, std::max(0, width_ - fw));
+    sy = std::clamp(sy, 0, std::max(0, height_ - fh));
+    auto [fgx, fgy] = find_nearest_walkable(gx, gy, domain, 10, avoid_occupied_for_id, fw, fh);
+    if (!is_footprint_walkable(fgx, fgy, fw, fh, domain)) return false;
     if (sx == fgx && sy == fgy) return true;
 
     auto passable = [&](int x, int y) {
-        if (!is_cell_walkable(x, y, domain)) return false;
+        if (!is_footprint_walkable(x, y, fw, fh, domain)) return false;
         if (avoid_occupied_for_id != 0 && !(x == sx && y == sy)) {
-            const uint32_t occ = occupant_at(x, y, domain);
-            if (occ != 0 && occ != avoid_occupied_for_id) return false;
+            if (footprint_blocker(x, y, fw, fh, domain, avoid_occupied_for_id) != 0) return false;
         }
         return true;
     };
@@ -387,18 +624,23 @@ size_t RtsSim::select_at_point(float tile_x, float tile_y, bool additive, uint8_
     if (!additive) clear_selection();
 
     int best_idx = -1;
-    float best_dist2 = 1.35f * 1.35f; // Generous click radius in tile units
+    bool best_is_air = false;
+    float best_dist2 = 1.65f * 1.65f; // Generous click radius in tile units
     for (size_t i = 0; i < entities_.size(); ++i) {
         const auto& e = entities_[i];
         if (!e.alive || e.is_bridge || e.player_slot != player_slot) continue;
-        // Prefer movable units slightly over buildings if overlapping
         const float dx = e.x - tile_x;
         const float dy = (e.y - 0.25f) - tile_y;
         const float d2 = dx * dx + dy * dy;
-        const float max_r2 = e.is_building ? (1.5f * 1.5f) : (0.95f * 0.95f);
-        if (d2 <= max_r2 && d2 < best_dist2) {
-            best_dist2 = d2;
-            best_idx = static_cast<int>(i);
+        const float rad = e.is_building ? 1.5f : (e.footprint_w >= 2 ? 1.35f : 0.95f);
+        if (d2 <= rad * rad) {
+            const bool is_air = (e.domain == MoveDomain::Air);
+            // Air units render visually on top, so prefer selecting an Air unit if clicked directly over it
+            if (best_idx < 0 || (is_air && !best_is_air) || (is_air == best_is_air && d2 < best_dist2)) {
+                best_dist2 = d2;
+                best_idx = static_cast<int>(i);
+                best_is_air = is_air;
+            }
         }
     }
 
@@ -467,18 +709,19 @@ bool RtsSim::issue_move_order(int goal_tx, int goal_ty) {
         if (movement_style_ == MovementStyle::ExactDS) {
             // Exact Nintendo DS behavior (ARM9 FUN_0208488c HandleMoveEntitiesCommand & FUN_02065d94):
             // NO predefined formation — every selected unit receives the exact same clicked tile!
-            auto [wx, wy] = find_nearest_walkable(goal_tx, goal_ty, e.domain, 10, 0);
+            auto [wx, wy] = find_nearest_walkable(goal_tx, goal_ty, e.domain, 10, 0, e.footprint_w, e.footprint_h);
             tx = wx;
             ty = wy;
         } else {
             // Grid-Snapped PC RTS mode: assign distinct spiral offsets around the clicked tile
+            const int step_mult = std::max(1, e.footprint_w);
             for (int s = 0; s < 25; ++s) {
-                const int cx = goal_tx + kSpiral[s][0];
-                const int cy = goal_ty + kSpiral[s][1];
-                if (!is_cell_walkable(cx, cy, e.domain)) continue;
+                const int cx = goal_tx + kSpiral[s][0] * step_mult;
+                const int cy = goal_ty + kSpiral[s][1] * step_mult;
+                if (!is_footprint_walkable(cx, cy, e.footprint_w, e.footprint_h, e.domain)) continue;
                 bool taken = false;
                 for (const auto& ug : used_goals) {
-                    if (ug.first == cx && ug.second == cy) {
+                    if (std::abs(ug.first - cx) < e.footprint_w && std::abs(ug.second - cy) < e.footprint_h) {
                         taken = true;
                         break;
                     }
@@ -490,13 +733,13 @@ bool RtsSim::issue_move_order(int goal_tx, int goal_ty) {
                     break;
                 }
             }
-            if (!is_cell_walkable(tx, ty, e.domain)) {
-                auto [wx, wy] = find_nearest_walkable(goal_tx, goal_ty, e.domain, 10, 0);
+            if (!is_footprint_walkable(tx, ty, e.footprint_w, e.footprint_h, e.domain)) {
+                auto [wx, wy] = find_nearest_walkable(goal_tx, goal_ty, e.domain, 10, 0, e.footprint_w, e.footprint_h);
                 tx = wx;
                 ty = wy;
             }
         }
-        if (!is_cell_walkable(tx, ty, e.domain)) continue;
+        if (!is_footprint_walkable(tx, ty, e.footprint_w, e.footprint_h, e.domain)) continue;
 
         // Plan from current reserved destination tile if mid-step, else current tile
         const int sx = e.in_tile_step ? e.step_to_x : e.tile_x;
@@ -504,10 +747,10 @@ bool RtsSim::issue_move_order(int goal_tx, int goal_ty) {
         std::vector<std::pair<int, int>> new_path;
         bool ok = false;
         if (movement_style_ == MovementStyle::GridSnapped) {
-            ok = find_path_astar(sx, sy, tx, ty, e.domain, new_path, e.id);
+            ok = find_path_astar(sx, sy, tx, ty, e.domain, new_path, e.id, e.footprint_w, e.footprint_h);
         }
         if (!ok || new_path.empty()) {
-            ok = find_path_astar(sx, sy, tx, ty, e.domain, new_path, 0);
+            ok = find_path_astar(sx, sy, tx, ty, e.domain, new_path, 0, e.footprint_w, e.footprint_h);
         }
         if (ok && !new_path.empty()) {
             e.path = std::move(new_path);
@@ -569,8 +812,8 @@ void RtsSim::update(float dt) {
                     e.is_moving = false;
                     break;
                 }
-                const float cx = static_cast<float>(e.tile_x) + 0.5f;
-                const float cy = static_cast<float>(e.tile_y) + 0.5f;
+                const float cx = static_cast<float>(e.tile_x) + static_cast<float>(e.footprint_w) * 0.5f;
+                const float cy = static_cast<float>(e.tile_y) + static_cast<float>(e.footprint_h) * 0.5f;
                 const float dx = cx - e.x;
                 const float dy = cy - e.y;
                 const float dist = std::sqrt(dx * dx + dy * dy);
@@ -594,26 +837,28 @@ void RtsSim::update(float dt) {
                 break;
             }
 
-            // 1. If not currently stepping between two tiles, try to reserve the next tile in OccupationGrid
+            // 1. If not currently stepping between two tiles, try to reserve the next footprint in OccupationGrid (FUN_0207dd94)
             if (!e.in_tile_step && e.path_idx < e.path.size()) {
                 const int nx = e.path[e.path_idx].first;
                 const int ny = e.path[e.path_idx].second;
+                const int fw = e.footprint_w;
+                const int fh = e.footprint_h;
 
                 // Check diagonal corner blocking against terrain
                 bool diag_ok = true;
                 const int ddx = nx - e.tile_x;
                 const int ddy = ny - e.tile_y;
                 if (ddx != 0 && ddy != 0) {
-                    if (!is_cell_walkable(e.tile_x + ddx, e.tile_y, e.domain) ||
-                        !is_cell_walkable(e.tile_x, e.tile_y + ddy, e.domain)) {
+                    if (!is_footprint_walkable(e.tile_x + ddx, e.tile_y, fw, fh, e.domain) ||
+                        !is_footprint_walkable(e.tile_x, e.tile_y + ddy, fw, fh, e.domain)) {
                         diag_ok = false;
                     }
                 }
 
-                const uint32_t occ = occupant_at(nx, ny, e.domain);
-                if (diag_ok && is_cell_walkable(nx, ny, e.domain) && (occ == 0 || occ == e.id)) {
-                    // Reserve destination tile immediately (hold BOTH current & next tile until arrival!)
-                    set_occupant(nx, ny, e.domain, e.id);
+                const uint32_t occ = footprint_blocker(nx, ny, fw, fh, e.domain, e.id);
+                if (diag_ok && is_footprint_walkable(nx, ny, fw, fh, e.domain) && occ == 0) {
+                    // Reserve full destination footprint immediately (hold union of old & new footprint until arrival!)
+                    claim_footprint(nx, ny, fw, fh, e.domain, e.id);
                     e.step_from_x = e.tile_x;
                     e.step_from_y = e.tile_y;
                     e.step_to_x = nx;
@@ -634,9 +879,8 @@ void RtsSim::update(float dt) {
                     // Exact DS FUN_02065d94 / FUN_020f2b04 arrival check:
                     // If we are already adjacent to the shared clicked goal and it's occupied by a stationary unit, settle here!
                     const int dist_goal_cheb = std::max(std::abs(e.tile_x - e.goal_tx), std::abs(e.tile_y - e.goal_ty));
-                    if (!blocker_moving && e.goal_tx >= 0 && dist_goal_cheb <= 1 &&
-                        (occupant_at(e.goal_tx, e.goal_ty, e.domain) != 0 &&
-                         occupant_at(e.goal_tx, e.goal_ty, e.domain) != e.id)) {
+                    if (!blocker_moving && e.goal_tx >= 0 && dist_goal_cheb <= std::max(1, fw) &&
+                        footprint_blocker(e.goal_tx, e.goal_ty, fw, fh, e.domain, e.id) != 0) {
                         e.path.clear();
                         e.path_idx = 0;
                         e.wait_timer = 0.0f;
@@ -648,8 +892,8 @@ void RtsSim::update(float dt) {
                     const float wait_limit = blocker_moving ? 0.30f : 0.10f;
                     if (e.wait_timer >= wait_limit) {
                         const int cur_manh = std::abs(e.tile_x - e.goal_tx) + std::abs(e.tile_y - e.goal_ty);
-                        const int find_r = std::clamp(cur_manh / 4, 2, 4);
-                        auto [alt_x, alt_y] = find_nearest_walkable(e.goal_tx, e.goal_ty, e.domain, find_r, e.id);
+                        const int find_r = std::clamp(cur_manh / 4, std::max(2, fw), std::max(4, fw * 2));
+                        auto [alt_x, alt_y] = find_nearest_walkable(e.goal_tx, e.goal_ty, e.domain, find_r, e.id, fw, fh);
                         const int alt_manh = std::abs(alt_x - e.goal_tx) + std::abs(alt_y - e.goal_ty);
 
                         std::vector<std::pair<int, int>> replanned;
@@ -660,7 +904,7 @@ void RtsSim::update(float dt) {
                             !(alt_x == e.tile_x && alt_y == e.tile_y)) {
                             const int tgt_x = exact_ds ? alt_x : e.goal_tx;
                             const int tgt_y = exact_ds ? alt_y : e.goal_ty;
-                            if (find_path_astar(e.tile_x, e.tile_y, tgt_x, tgt_y, e.domain, replanned, e.id) &&
+                            if (find_path_astar(e.tile_x, e.tile_y, tgt_x, tgt_y, e.domain, replanned, e.id, fw, fh) &&
                                 !replanned.empty()) {
                                 e.path = std::move(replanned);
                                 e.path_idx = 0;
@@ -679,8 +923,8 @@ void RtsSim::update(float dt) {
                                 const int sy = e.tile_y + kDirs[d][1];
                                 if (sx == nx && sy == ny) continue;
                                 if (!is_cell_free_for(sx, sy, e)) continue;
-                                if (d >= 4 && (!is_cell_walkable(e.tile_x + kDirs[d][0], e.tile_y, e.domain) ||
-                                               !is_cell_walkable(e.tile_x, e.tile_y + kDirs[d][1], e.domain))) {
+                                if (d >= 4 && (!is_footprint_walkable(e.tile_x + kDirs[d][0], e.tile_y, fw, fh, e.domain) ||
+                                               !is_footprint_walkable(e.tile_x, e.tile_y + kDirs[d][1], fw, fh, e.domain))) {
                                     continue;
                                 }
                                 const int gdx = sx - e.goal_tx;
@@ -695,7 +939,7 @@ void RtsSim::update(float dt) {
                             const int cur_d2 = (e.tile_x - e.goal_tx) * (e.tile_x - e.goal_tx) +
                                                (e.tile_y - e.goal_ty) * (e.tile_y - e.goal_ty);
                             if (best_sx >= 0 && best_d2 <= cur_d2 && e.wait_timer < 1.0f) {
-                                set_occupant(best_sx, best_sy, e.domain, e.id);
+                                claim_footprint(best_sx, best_sy, fw, fh, e.domain, e.id);
                                 e.step_from_x = e.tile_x;
                                 e.step_from_y = e.tile_y;
                                 e.step_to_x = best_sx;
@@ -703,7 +947,7 @@ void RtsSim::update(float dt) {
                                 e.in_tile_step = true;
                                 e.wait_timer = 0.0f;
                                 std::vector<std::pair<int, int>> after_side;
-                                if (find_path_astar(best_sx, best_sy, e.goal_tx, e.goal_ty, e.domain, after_side, 0)) {
+                                if (find_path_astar(best_sx, best_sy, e.goal_tx, e.goal_ty, e.domain, after_side, 0, fw, fh)) {
                                     e.path = std::move(after_side);
                                     e.path_idx = 0;
                                 }
@@ -725,8 +969,10 @@ void RtsSim::update(float dt) {
 
             // 2. Smoothly interpolate along the reserved 1-tile step
             if (e.in_tile_step) {
-                const float wx = static_cast<float>(e.step_to_x) + 0.5f;
-                const float wy = static_cast<float>(e.step_to_y) + 0.5f;
+                const int fw = e.footprint_w;
+                const int fh = e.footprint_h;
+                const float wx = static_cast<float>(e.step_to_x) + static_cast<float>(fw) * 0.5f;
+                const float wy = static_cast<float>(e.step_to_y) + static_cast<float>(fh) * 0.5f;
                 const float dx = wx - e.x;
                 const float dy = wy - e.y;
                 const float dist = std::sqrt(dx * dx + dy * dy);
@@ -739,14 +985,13 @@ void RtsSim::update(float dt) {
                     rem_step = std::max(0.0f, rem_step - dist);
                     e.x = wx;
                     e.y = wy;
-                    // Release old tile now that we fully occupy the new tile
-                    if (occupant_at(e.step_from_x, e.step_from_y, e.domain) == e.id &&
-                        (e.step_from_x != e.step_to_x || e.step_from_y != e.step_to_y)) {
-                        set_occupant(e.step_from_x, e.step_from_y, e.domain, 0);
+                    // Release old footprint and assert new footprint cleanly (handles overlapping cells for 2x2 units!)
+                    if (e.step_from_x != e.step_to_x || e.step_from_y != e.step_to_y) {
+                        release_footprint(e.step_from_x, e.step_from_y, fw, fh, e.domain, e.id);
                     }
                     e.tile_x = e.step_to_x;
                     e.tile_y = e.step_to_y;
-                    set_occupant(e.tile_x, e.tile_y, e.domain, e.id);
+                    claim_footprint(e.tile_x, e.tile_y, fw, fh, e.domain, e.id);
                     e.in_tile_step = false;
                     if (!has_more_steps) {
                         e.path.clear();
@@ -762,17 +1007,16 @@ void RtsSim::update(float dt) {
                     e.y += (dy / dist) * rem_step;
 
                     if (exact_ds) {
-                        const int cur_tx = static_cast<int>(std::floor(e.x));
-                        const int cur_ty = static_cast<int>(std::floor(e.y));
+                        const int cur_tx = static_cast<int>(std::floor(e.x - static_cast<float>(fw - 1) * 0.5f));
+                        const int cur_ty = static_cast<int>(std::floor(e.y - static_cast<float>(fh - 1) * 0.5f));
                         if (cur_tx == e.step_to_x && cur_ty == e.step_to_y) {
                             // Crossed into target integer tile (DirectVectorSeeker FUN_020559cc param_3==0)!
-                            if (occupant_at(e.step_from_x, e.step_from_y, e.domain) == e.id &&
-                                (e.step_from_x != e.step_to_x || e.step_from_y != e.step_to_y)) {
-                                set_occupant(e.step_from_x, e.step_from_y, e.domain, 0);
+                            if (e.step_from_x != e.step_to_x || e.step_from_y != e.step_to_y) {
+                                release_footprint(e.step_from_x, e.step_from_y, fw, fh, e.domain, e.id);
                             }
                             e.tile_x = e.step_to_x;
                             e.tile_y = e.step_to_y;
-                            set_occupant(e.tile_x, e.tile_y, e.domain, e.id);
+                            claim_footprint(e.tile_x, e.tile_y, fw, fh, e.domain, e.id);
 
                             if (has_more_steps) {
                                 // Smoothly transition to next waypoint without forcing exact center stop on every tile!
@@ -797,6 +1041,9 @@ void RtsSim::update(float dt) {
                 break;
             }
         }
+
+        // Advance exact DS AnimationSet cycle-finishing & 3D transition state machine!
+        update_entity_animation(e, dt);
     }
 }
 

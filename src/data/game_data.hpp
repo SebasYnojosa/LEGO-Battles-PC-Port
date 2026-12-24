@@ -27,6 +27,16 @@ struct EntityBlueprint {
     std::string asset_path;
 
     uint32_t speed_fx = 0;    // 0xFFFFFFFF for stationary buildings
+    // Exact DS movement & OccupationGrid plane flags from BP/Entities.ebp (0x16..0x1D)
+    bool can_walk_land = true;    // 0x16
+    bool can_cross_water = false; // 0x18
+    bool can_cross_cliffs = false;// 0x19
+    bool occupies_ground = true;  // 0x1A (1=Ground/Water plane, 0=Flying Air unit)
+    bool is_air = false;          // 0x1B (1=Flying Air plane + +0xBF Z-depth in FUN_0203b3ac)
+    uint8_t footprint_code = 1;   // 0x1D (FUN_02001170: 1=1x1, 2=2x2, 3=3x3, 4..9=Bridges, 10..11=Gates)
+    uint8_t footprint_w = 1;
+    uint8_t footprint_h = 1;
+
     uint16_t cost = 0;
     uint16_t build_time = 0;
     uint16_t max_hp = 0;
